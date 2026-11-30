@@ -52,11 +52,15 @@ function describirFiltroAlta(paquete: ResumenPaquete): string {
   return paquete.incluye_tipos_sin_fecha ? `${fechas} · Algunos tipos sin fecha mínima` : fechas;
 }
 
-function NoActivos({ cantidad }: { cantidad?: number }) {
+function EtiquetaDescarte({ cantidad, singular, plural }: { cantidad?: number; singular: string; plural: string }) {
   if (cantidad === undefined) return null;
   return <span className="inline-flex rounded-md bg-red-50 px-2 py-1 text-sm font-semibold text-red-800 tabular-nums">
-    {numero(cantidad)} {cantidad === 1 ? 'no activo descartado' : 'no activos descartados'}
+    {numero(cantidad)} {cantidad === 1 ? singular : plural}
   </span>;
+}
+
+function NoActivos({ cantidad }: { cantidad?: number }) {
+  return <EtiquetaDescarte cantidad={cantidad} singular="no activo descartado" plural="no activos descartados" />;
 }
 
 export function ProyeccionCuotaSocialPanel() {
@@ -360,8 +364,11 @@ export function ProyeccionCuotaSocialPanel() {
           <strong className="text-2xl tabular-nums">{formatMoney(resultado.datos.esperado_centavos)}</strong>
           <p>{numero(resultado.datos.personas)} personas únicas × {formatMoney(resultado.datos.valor_centavos)} · {numero(resultado.datos.tipos)} tipos</p>
           {muestraFechaAlta && resultado.datos.paquetes.length === 1 && <p>Fecha mínima de alta · {describirFiltroAlta(resultado.datos.paquetes[0])}</p>}
-          <div className="mt-2"><NoActivos cantidad={resultado.datos.no_activos} /></div>
-          {resultado.datos.filtra_ultima_respuesta && <p>{columnaRespuesta.titulo} · <strong>{numero(resultado.datos.descartados_ultima_respuesta ?? 0)}</strong></p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <NoActivos cantidad={resultado.datos.no_activos} />
+            {resultado.datos.filtra_ultima_respuesta && <EtiquetaDescarte cantidad={resultado.datos.descartados_ultima_respuesta ?? 0}
+              singular="descartado por respuesta bancaria" plural="descartados por respuesta bancaria" />}
+          </div>
           {!!resultado.datos.motivos_aplicados?.length && <p>Motivos aplicados · {resultado.datos.motivos_aplicados.join(', ')}</p>}
         </div>
         <button type="button" className="reportes-excel" disabled={!!ocupado} onClick={() => void exportar()}>{ocupado === 'exportando' ? 'Preparando Excel…' : 'Descargar Excel (.xlsx)'}</button>
