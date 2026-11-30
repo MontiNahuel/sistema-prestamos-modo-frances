@@ -12,6 +12,7 @@ import type {
   CatalinasControlSimpleFilaResult,
   CatalinasControlSimpleResponse,
   EstadoControlSimple,
+  SubestadoNoCobrado,
 } from './catalinasControlSimple';
 import { leerArchivoRendicionCatalinas } from './catalinasExcelParser';
 import type { LoteExcelCargado } from './catalinasExcelParser';
@@ -20,7 +21,11 @@ import { controlarExcelSimpleCatalinas } from './reportesExtraApi';
 
 const POR_PAGINA = 50;
 
-type FiltroEstadoSimple = 'todos' | EstadoControlSimple | 'COBRADO_OTRO_PERIODO';
+type FiltroEstadoSimple =
+  | 'todos'
+  | EstadoControlSimple
+  | 'COBRADO_OTRO_PERIODO'
+  | SubestadoNoCobrado;
 
 function formatearPeriodo(periodo: string): string {
   return periodo.length === 6 ? `${periodo.slice(0, 4)}-${periodo.slice(4, 6)}` : periodo;
@@ -41,6 +46,8 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
   const [lote, setLote] = useState<LoteExcelCargado | null>(null);
   const [periodoOverride, setPeriodoOverride] = useState('');
   const [haberEstricto, setHaberEstricto] = useState(false);
+  const [usarMargenFlexible, setUsarMargenFlexible] = useState(false);
+  const [toleranciaPorcentaje, setToleranciaPorcentaje] = useState('5');
   const [respuesta, setRespuesta] = useState<CatalinasControlSimpleResponse | null>(null);
   const [filtroEstado, setFiltroEstado] = useState<FiltroEstadoSimple>('todos');
   const [busqueda, setBusqueda] = useState('');
@@ -91,14 +98,27 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
       }
     }
 
+    let toleranciaPct = 0;
+    if (usarMargenFlexible) {
+      const num = Number(toleranciaPorcentaje.replace(',', '.'));
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        setError('El margen flexible debe ser un porcentaje entre 0 y 100.');
+        return;
+      }
+      toleranciaPct = Number((num / 100).toFixed(4));
+    }
+
     setConsultando(true);
     setError(null);
+    setFiltroEstado('todos');
     setPagina(1);
     try {
       const data = await controlarExcelSimpleCatalinas({
         filas: lote.filas,
         periodo_oracle_override: periodoNormalizado,
         haber_estricto: haberEstricto,
+        usar_margen_flexible: usarMargenFlexible,
+        tolerancia_pct: toleranciaPct,
       });
       setRespuesta(data);
     } catch (err) {
@@ -118,6 +138,12 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
     return respuesta.filas.filter((f) => {
       if (filtroEstado === 'COBRADO_OTRO_PERIODO') {
         if (!(f.estado === 'COBRADO' && f.cobrado_en_otro_periodo)) return false;
+      } else if (
+        filtroEstado === 'IMPORTE_EXACTO' ||
+        filtroEstado === 'DENTRO_FLEXIBLE' ||
+        filtroEstado === 'ATENCION'
+      ) {
+        if (f.subestado_flexible !== filtroEstado) return false;
       } else if (filtroEstado !== 'todos' && f.estado !== filtroEstado) {
         return false;
       }
@@ -196,6 +222,33 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
           />
         </label>
 
+        <label className="flex flex-col justify-end gap-1">
+          <span>Margen flexible</span>
+          <span className="flex h-[38px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-normal text-slate-700">
+            <input
+              type="checkbox"
+              aria-label="Habilitar margen flexible"
+              checked={usarMargenFlexible}
+              onChange={(e) => setUsarMargenFlexible(e.target.checked)}
+            />
+            Aplicar tolerancia (%)
+          </span>
+        </label>
+
+        {usarMargenFlexible && (
+          <label>
+            Porcentaje flexible (%)
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.5"
+              value={toleranciaPorcentaje}
+              onChange={(e) => setToleranciaPorcentaje(e.target.value)}
+            />
+          </label>
+        )}
+
         <div className="flex items-end gap-2">
           <button
             type="submit"
@@ -230,15 +283,15 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
         <div className="reportes-vacio">
           Seleccione un archivo Excel/CSV de rendición y presione <strong>Controlar Excel</strong>{' '}
           para verificar qué filas figuran como <strong>Cobrado</strong> y cuáles como{' '}
-          <strong>No cobrado</strong>. Con <strong>Haber estricto = No</strong>, si un cobro no
-          aparece en el período del Excel también busca en períodos de haber posteriores y avisa en
-          cuál se imputó.
+          <strong>No cobrado</strong>. Tilde <strong>Margen flexible</strong> para evaluar cuáles no
+          cobrados entran en tolerancia (<em>Dentro del flexible</em>) y cuáles requieren análisis (
+          <em>Atención</em>).
         </div>
       )}
 
       {consultando && (
         <div className="reportes-vacio">
-          Verificando {lote?.cantidadFilas ?? 0} filas contra cobrodetalle en Oracle...
+          Verificando {lote?.cantidadFilas ?? 0} filas contra Oracle...
         </div>
       )}
 
@@ -251,9 +304,11 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
               <strong>{formatPesos(respuesta.resumen.importe_cobrados_otro_periodo)}</strong> no
               figuraban aplicadas en el período del Excel pero sí aparecen aplicadas en período(s)
               posterior(es):{' '}
-              <strong>{respuesta.periodos_posteriores_usados.map(formatearPeriodo).join(', ')}</strong>.
-              En préstamos de cuota fija, verifique que no corresponda al pago propio de ese mes
-              posterior o active <em>Haber estricto = Sí</em> para controlar solo el período exacto.
+              <strong>
+                {respuesta.periodos_posteriores_usados.map(formatearPeriodo).join(', ')}
+              </strong>
+              . En préstamos de cuota fija, verifique que no corresponda al pago propio de ese mes
+              posterior o active <em>Haber estricto = Sí</em>.
             </div>
           )}
 
@@ -272,6 +327,9 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
               <strong>{formatPesos(respuesta.resumen.total_importe_excel)}</strong>
               <span className="text-xs text-slate-500">
                 {respuesta.resumen.total_filas.toLocaleString('es-AR')} filas
+                {respuesta.usar_margen_flexible
+                  ? ` · Margen ${(respuesta.tolerancia_pct * 100).toFixed(1)}%`
+                  : ''}
               </span>
             </div>
             <div>
@@ -291,7 +349,9 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
                 {formatPesos(respuesta.resumen.importe_no_cobrados)}
               </strong>
               <span className="text-xs text-slate-500">
-                {respuesta.resumen.no_cobrados.toLocaleString('es-AR')} filas sin aplicar
+                {respuesta.usar_margen_flexible
+                  ? `${respuesta.resumen.no_cobrados.toLocaleString('es-AR')} filas (${respuesta.resumen.no_cobrados_importe_exacto} exacto · ${respuesta.resumen.no_cobrados_dentro_flexible} flexible · ${respuesta.resumen.no_cobrados_atencion} atención)`
+                  : `${respuesta.resumen.no_cobrados.toLocaleString('es-AR')} filas sin aplicar`}
               </span>
             </div>
           </div>
@@ -329,7 +389,14 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
                   <option value="todos">Todos los estados</option>
                   <option value="COBRADO">Cobrado (todos)</option>
                   <option value="COBRADO_OTRO_PERIODO">Cobrado (otro período)</option>
-                  <option value="NO_COBRADO">No cobrado</option>
+                  <option value="NO_COBRADO">No cobrado (todos)</option>
+                  {respuesta.usar_margen_flexible && (
+                    <>
+                      <option value="IMPORTE_EXACTO">No cobrado (Importe exacto)</option>
+                      <option value="DENTRO_FLEXIBLE">No cobrado (Dentro del flexible)</option>
+                      <option value="ATENCION">No cobrado (Atención)</option>
+                    </>
+                  )}
                 </select>
 
                 <input
@@ -372,10 +439,15 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
                         <span
                           className={claseBadgeEstadoControlSimple(
                             f.estado,
-                            f.cobrado_en_otro_periodo
+                            f.cobrado_en_otro_periodo,
+                            f.subestado_flexible
                           )}
                         >
-                          {etiquetaEstadoControlSimple(f.estado, f.cobrado_en_otro_periodo)}
+                          {etiquetaEstadoControlSimple(
+                            f.estado,
+                            f.cobrado_en_otro_periodo,
+                            f.subestado_flexible
+                          )}
                         </span>
                       </td>
                       <td>

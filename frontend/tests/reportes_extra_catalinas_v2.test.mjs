@@ -176,6 +176,10 @@ test('exportadores ExcelJS de 02 y 03 arman libros válidos con sus hojas', () =
         importe: 2541.3,
         estado: 'NO_COBRADO',
         cobrado_en_otro_periodo: false,
+        subestado_flexible: 'DENTRO_FLEXIBLE',
+        importe_cercano: 2541.3,
+        diferencia_importe: 0,
+        diferencia_pct: 0,
         idcobro: 370958,
         periodo_haber_lote: '202608',
         fecha_recepcion_lote: '2026-09-30',
@@ -191,11 +195,31 @@ test('exportadores ExcelJS de 02 y 03 arman libros válidos con sus hojas', () =
   assert.equal(etiquetaEstadoControlSimple('COBRADO', true), 'Cobrado (otro período)');
   assert.equal(etiquetaEstadoControlSimple('NO_COBRADO'), 'No cobrado');
   assert.equal(
+    etiquetaEstadoControlSimple('NO_COBRADO', false, 'IMPORTE_EXACTO'),
+    'No cobrado (Importe exacto)'
+  );
+  assert.equal(
+    etiquetaEstadoControlSimple('NO_COBRADO', false, 'DENTRO_FLEXIBLE'),
+    'No cobrado (Dentro del flexible)'
+  );
+  assert.equal(
+    etiquetaEstadoControlSimple('NO_COBRADO', false, 'ATENCION'),
+    'No cobrado (Atención)'
+  );
+  assert.equal(
     claseBadgeEstadoControlSimple('COBRADO', true),
     'reportes-estado reportes-estado-pendiente'
   );
   assert.equal(
-    claseBadgeEstadoControlSimple('NO_COBRADO'),
+    claseBadgeEstadoControlSimple('NO_COBRADO', false, 'IMPORTE_EXACTO'),
+    'reportes-estado reportes-estado-vencida'
+  );
+  assert.equal(
+    claseBadgeEstadoControlSimple('NO_COBRADO', false, 'DENTRO_FLEXIBLE'),
+    'reportes-estado reportes-estado-vencida'
+  );
+  assert.equal(
+    claseBadgeEstadoControlSimple('NO_COBRADO', false, 'ATENCION'),
     'reportes-estado reportes-estado-vencida'
   );
   assert.equal(etiquetaDiagnosticoCartera('POSIBLE_SOBRANTE'), 'Posible sobrante (saldado)');

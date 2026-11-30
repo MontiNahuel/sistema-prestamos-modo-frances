@@ -326,6 +326,71 @@ def test_control_simple_04_clasifica_cobrado_no_cobrado_con_error_exacto_y_overr
     assert res_override.filas[0].cobrado_en_otro_periodo is False
 
 
+def test_control_simple_04_margen_flexible_clasifica_aplicado_dentro_flexible_y_atencion():
+    """Valida margen flexible en Reporte 04: APLICADO con centavos, No cobrado (Dentro del flexible) y (Atencion)."""
+    lotes = [
+        LoteOracleInfo(idcobro=369097, periodo_haber="202602", fecha_recepcion="2026-03-05"),
+    ]
+    cobros = [
+        # Torres Enero 2026: aplicado por $2.746,72 (dif -$0,06 vs Excel $2.746,78)
+        CobroDetalleOracle(369097, 14, "20003880", 68, 338551, 2, Decimal("2746.72"), "202601", None),
+        # Perez: Error -1 $58.262,04 (cuota impaga cercana $58.626,04 = 0.62% -> DENTRO_FLEXIBLE)
+        CobroDetalleOracle(369097, 20, "22145966", -1, None, 3, Decimal("58262.04"), "202602", "PRESTAMO INEXISTENTE"),
+        # Gomez: Error -1 $10.000,00 (cuota impaga mas cercana $25.000,00 = 60% -> ATENCION)
+        CobroDetalleOracle(369097, 21, "30111222", -1, None, 3, Decimal("10000.00"), "202602", "PRESTAMO INEXISTENTE"),
+    ]
+    cuotas = [
+        CuotaMvOracle("22145966", "PEREZ MARIA", 337410, "ACT LIQUIDADO", Decimal("58626.04"), 2, "202502", Decimal("58626.04")),
+        CuotaMvOracle("30111222", "GOMEZ JUAN", 340001, "ACT LIQUIDADO", Decimal("25000.00"), 1, "202601", Decimal("25000.00")),
+        CuotaMvOracle("32399362", "MARTINEZ SILVIA", 339846, "ACT LIQUIDADO", Decimal("98981.14"), 1, "202602", Decimal("98981.14")),
+    ]
+    filas = [
+        _fila("20003880", 2746.78, fecha="2026-01-30", fila_excel=90),
+        _fila("22145966", 58262.04, fecha="2026-02-28", fila_excel=91),
+        _fila("30111222", 10000.00, fecha="2026-02-28", fila_excel=92),
+        _fila("32399362", 98981.14, fecha="2026-02-28", fila_excel=93),
+    ]
+
+    res = evaluar_control_simple_catalinas(
+        filas,
+        lotes,
+        cobros,
+        haber_estricto=False,
+        usar_margen_flexible=True,
+        tolerancia_pct=0.05,
+        cuotas_oracle=cuotas,
+    )
+
+    assert res.usar_margen_flexible is True
+    assert res.tolerancia_pct == 0.05
+    assert res.resumen.cobrados == 1
+    assert res.resumen.no_cobrados == 3
+    assert res.resumen.no_cobrados_importe_exacto == 1
+    assert res.resumen.no_cobrados_dentro_flexible == 1
+    assert res.resumen.no_cobrados_atencion == 1
+
+    f_torres, f_perez, f_gomez, f_martinez = res.filas
+    assert f_torres.estado == "COBRADO"
+    assert f_torres.cobrado_en_otro_periodo is True
+    assert f_torres.idprestamo == 338551
+    assert f_torres.importe_cercano == 2746.72
+    assert "+$0,06" in f_torres.detalle_oracle
+
+    assert f_perez.estado == "NO_COBRADO"
+    assert f_perez.subestado_flexible == "DENTRO_FLEXIBLE"
+    assert f_perez.idprestamo == 337410
+    assert f_perez.importe_cercano == 58626.04
+    assert "$58.262,04" in f_perez.detalle_oracle and "$58.626,04" in f_perez.detalle_oracle
+
+    assert f_gomez.estado == "NO_COBRADO"
+    assert f_gomez.subestado_flexible == "ATENCION"
+    assert "por fuera del porcentaje flexible" in f_gomez.detalle_oracle
+
+    assert f_martinez.estado == "NO_COBRADO"
+    assert f_martinez.subestado_flexible == "IMPORTE_EXACTO"
+    assert f_martinez.idprestamo == 339846
+
+
 def test_auditoria_lotes_05_detecta_mes_faltante_desfase_demora_y_cancelacion():
     """Valida Reporte 05: clasificacion de lotes, mes 202601 faltante y alertas operativas."""
     filas_raw = [
