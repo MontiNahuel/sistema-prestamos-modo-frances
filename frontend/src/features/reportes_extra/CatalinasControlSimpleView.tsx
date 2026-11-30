@@ -5,8 +5,11 @@ import { formatPesos } from '../../utils/formatters';
 import { agregarTablaExcel, descargarLibroExcel } from '../reportes/exportarReporte';
 import {
   claseBadgeEstadoControlSimple,
+  construirCsvImputacionCatalinas,
   construirTablaExcelControlSimple,
+  descargarCsvTexto,
   etiquetaEstadoControlSimple,
+  filtrarFilasCsvImputacion,
 } from './catalinasControlSimple';
 import type {
   CatalinasControlSimpleFilaResult,
@@ -163,6 +166,19 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
   const paginaActual = Math.min(pagina, totalPaginas);
   const inicio = (paginaActual - 1) * POR_PAGINA;
 
+  const filasCsvImputacion = useMemo(
+    () => (respuesta?.usar_margen_flexible ? filtrarFilasCsvImputacion(filasFiltradas) : []),
+    [respuesta, filasFiltradas]
+  );
+
+  const exportarCsvImputacion = () => {
+    if (!respuesta || !respuesta.usar_margen_flexible || filasCsvImputacion.length === 0) return;
+    const csv = construirCsvImputacionCatalinas(filasCsvImputacion, 68);
+    if (!csv) return;
+    const base = respuesta.resumen.archivo.replace(/\.(xlsx|csv|txt)$/i, '') || 'rendicion';
+    descargarCsvTexto(csv, `imputacion_catalinas_${base}.csv`);
+  };
+
   const exportarExcel = async () => {
     if (!respuesta) return;
     setExportando(true);
@@ -264,6 +280,15 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
             onClick={() => void exportarExcel()}
           >
             {exportando ? 'Exportando...' : 'Excel'}
+          </button>
+          <button
+            type="button"
+            className="reportes-excel"
+            title="Descarga CSV sin cabecera (idprestador,prestamo,haber,importe) solo para filas No cobrado aplicables con Margen flexible activo"
+            disabled={!respuesta?.usar_margen_flexible || filasCsvImputacion.length === 0}
+            onClick={exportarCsvImputacion}
+          >
+            {filasCsvImputacion.length > 0 ? `CSV (${filasCsvImputacion.length})` : 'CSV'}
           </button>
         </div>
       </form>

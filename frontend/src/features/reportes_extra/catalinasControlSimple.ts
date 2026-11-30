@@ -33,6 +33,8 @@ export interface CatalinasControlSimpleFilaResult {
   idprestamo: number | null;
   cuota_periodo: string | null;
   numero_cuota: string | null;
+  haber_imputacion_csv: string | null;
+  importe_imputacion_csv: number | null;
   detalle_oracle: string;
 }
 
@@ -144,4 +146,54 @@ export function construirTablaExcelControlSimple(
       detalle_oracle: f.detalle_oracle,
     })),
   };
+}
+
+/** Selecciona solo filas No cobrado aplicables (Importe exacto o Dentro del flexible) con haber FIFO valido. */
+export function filtrarFilasCsvImputacion(
+  filas: CatalinasControlSimpleFilaResult[]
+): CatalinasControlSimpleFilaResult[] {
+  const vistos = new Set<string>();
+  const salida: CatalinasControlSimpleFilaResult[] = [];
+  for (const f of filas) {
+    if (f.estado !== 'NO_COBRADO') continue;
+    if (f.subestado_flexible !== 'IMPORTE_EXACTO' && f.subestado_flexible !== 'DENTRO_FLEXIBLE') {
+      continue;
+    }
+    if (f.idprestamo === null || !f.haber_imputacion_csv || f.importe_imputacion_csv === null) {
+      continue;
+    }
+    const clave = `${f.idprestamo}:${f.haber_imputacion_csv}`;
+    if (vistos.has(clave)) continue;
+    vistos.add(clave);
+    salida.push(f);
+  }
+  return salida;
+}
+
+/** Genera CSV plano sin cabecera: idprestador,idprestamo,haber,importe (coma + punto decimal). */
+export function construirCsvImputacionCatalinas(
+  filas: CatalinasControlSimpleFilaResult[],
+  idPrestador = 68
+): string {
+  const elegibles = filtrarFilasCsvImputacion(filas);
+  return elegibles
+    .map(
+      (f) =>
+        `${idPrestador},${f.idprestamo},${f.haber_imputacion_csv},${Number(
+          f.importe_imputacion_csv
+        ).toFixed(2)}`
+    )
+    .join('\r\n');
+}
+
+export function descargarCsvTexto(contenido: string, nombreArchivo: string): void {
+  const blob = new Blob([contenido], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = nombreArchivo;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }

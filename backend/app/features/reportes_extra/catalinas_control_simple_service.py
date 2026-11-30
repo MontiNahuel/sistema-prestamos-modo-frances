@@ -143,6 +143,8 @@ class CatalinasControlSimpleFilaResult(BaseModel):
     idprestamo: Optional[int] = None
     cuota_periodo: Optional[str] = None
     numero_cuota: Optional[str] = None
+    haber_imputacion_csv: Optional[str] = None
+    importe_imputacion_csv: Optional[float] = None
     detalle_oracle: str
 
 
@@ -514,6 +516,29 @@ def _evaluar_margen_flexible_no_cobrado(
     )
 
 
+def _asignar_cuota_fifo_csv(
+    idprestamo: Optional[int],
+    importe_excel: Decimal,
+    tolerancia_pct: float,
+    cuotas_impagas_por_prestamo: dict[int, list[CuotaMvOracle]],
+    cuotas_asignadas_csv: set[tuple[int, str]],
+) -> tuple[Optional[str], Optional[float]]:
+    """Elige la cuota impaga mas vieja (FIFO) cuyo saldo coincide dentro del margen, sin repetir haber."""
+    if idprestamo is None:
+        return None, None
+    for cuota in cuotas_impagas_por_prestamo.get(idprestamo, []):
+        if not cuota.periodohaber or cuota.saldocuota <= EPSILON:
+            continue
+        clave = (idprestamo, cuota.periodohaber)
+        if clave in cuotas_asignadas_csv:
+            continue
+        margen = _margen_tolerancia(cuota.saldocuota, tolerancia_pct)
+        if abs(importe_excel - cuota.saldocuota) <= margen:
+            cuotas_asignadas_csv.add(clave)
+            return cuota.periodohaber, float(cuota.saldocuota)
+    return None, None
+
+
 def _cargar_lotes_desde_periodo(
     periodo_desde: str,
 ) -> tuple[list[LoteOracleInfo], dict[int, str], dict[int, int]]:
@@ -726,10 +751,14 @@ def evaluar_control_simple_catalinas(
             pool_err_m1[key].append(mov)
 
     cuotas_impagas_por_dni: dict[str, list[CuotaMvOracle]] = defaultdict(list)
+    cuotas_impagas_por_prestamo: dict[int, list[CuotaMvOracle]] = defaultdict(list)
     if usar_margen_flexible and cuotas_oracle:
         for cuota in cuotas_oracle:
             if cuota.saldocuota > EPSILON:
                 cuotas_impagas_por_dni[cuota.dni].append(cuota)
+                cuotas_impagas_por_prestamo[cuota.idprestamo].append(cuota)
+        for lista_c in cuotas_impagas_por_prestamo.values():
+            lista_c.sort(key=lambda c: (c.periodohaber, c.idcuota))
 
     filas_ordenadas = sorted(filas_excel, key=lambda f: f.fila_excel)
 
@@ -874,7 +903,8 @@ def evaluar_control_simple_catalinas(
                         detalle_oracle=det,
                     )
 
-    # Pasada 3: filas que quedaron NO_COBRADO (+ clasificacion de margen flexible si esta activa)
+    # Pasada 3: filas que quedaron NO_COBRADO (+ clasificacion de margen flexible y cuota FIFO para CSV)
+    cuotas_asignadas_csv: set[tuple[int, str]] = set()
     for idx, fila in enumerate(filas_ordenadas):
         if resultados_parciales[idx] is not None:
             continue
@@ -897,6 +927,8 @@ def evaluar_control_simple_catalinas(
         imp_cerc: Optional[float] = None
         dif_val: Optional[float] = None
         pct_val: Optional[float] = None
+        haber_csv: Optional[str] = None
+        importe_csv: Optional[float] = None
         det_final = err_literal
 
         if usar_margen_flexible:
@@ -917,6 +949,26 @@ def evaluar_control_simple_catalinas(
             )
             if idprest_res is None and prest_sug is not None:
                 idprest_res = prest_sug
+            if subestado in ("IMPORTE_EXACTO", "DENTRO_FLEXIBLE"):
+                haber_csv, importe_csv = _asignar_cuota_fifo_csv(
+                    idprest_res,
+                    importe_dec,
+                    tol_activa,
+                    cuotas_impagas_por_prestamo,
+                    cuotas_asignadas_csv,
+                )
+                if haber_csv is None and prest_sug is not None and prest_sug != idprest_res:
+                    haber_csv, importe_csv = _asignar_cuota_fifo_csv(
+                        prest_sug,
+                        importe_dec,
+                        tol_activa,
+                        cuotas_impagas_por_prestamo,
+                        cuotas_asignadas_csv,
+                    )
+                    if haber_csv is not None:
+                        idprest_res = prest_sug
+                if haber_csv is not None:
+                    cuota_res = _fmt_periodo(haber_csv)
             if cuota_res is None and cuota_sug is not None:
                 cuota_res = cuota_sug
 
@@ -937,6 +989,8 @@ def evaluar_control_simple_catalinas(
             fecha_recepcion_lote=lote_ref.fecha_recepcion if (lote_ref and lote_ref.fecha_recepcion) else None,
             idprestamo=idprest_res,
             cuota_periodo=cuota_res,
+            haber_imputacion_csv=haber_csv,
+            importe_imputacion_csv=importe_csv,
             detalle_oracle=det_final,
         )
 

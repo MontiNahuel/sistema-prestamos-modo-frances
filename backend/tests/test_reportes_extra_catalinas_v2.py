@@ -511,6 +511,56 @@ def test_control_simple_04_evita_lotes_desfasados_y_cuotas_futuras_sin_romper_mo
     assert res_mora.filas[0].estado == "NO_COBRADO"
     assert "CUOTA INEXISTENTE" in res_mora.filas[0].detalle_oracle
 
+    # Caso F: CSV de imputacion asigna cuota impaga mas vieja (FIFO) sin repetir haber en duplicados
+    cuotas_fifo = [
+        CuotaMvOracle("20003880", "TORRES", 338551, "ACT PRE-LIQUIDADO", Decimal("2746.72"), 14, "202512", Decimal("2746.72")),
+        CuotaMvOracle("20003880", "TORRES", 338551, "ACT PRE-LIQUIDADO", Decimal("2746.72"), 16, "202602", Decimal("2746.72")),
+    ]
+    filas_dup = [
+        _fila("20003880", 2746.78, fecha="2026-04-30", fila_excel=1),
+        _fila("20003880", 2746.78, fecha="2026-04-30", fila_excel=2),
+        _fila("20003880", 2746.78, fecha="2026-04-30", fila_excel=3),
+    ]
+    res_csv = evaluar_control_simple_catalinas(
+        filas_dup,
+        lotes_oracle=[],
+        cobros_oracle=[],
+        haber_estricto=True,
+        usar_margen_flexible=True,
+        tolerancia_pct=0.05,
+        cuotas_oracle=cuotas_fifo,
+    )
+    assert res_csv.filas[0].haber_imputacion_csv == "202512"
+    assert res_csv.filas[0].importe_imputacion_csv == 2746.72
+    assert res_csv.filas[1].haber_imputacion_csv == "202602"
+    assert res_csv.filas[1].importe_imputacion_csv == 2746.72
+    # Tercera fila ya no tiene cuotas impagas libres -> no repite haber
+    assert res_csv.filas[2].haber_imputacion_csv is None
+    assert res_csv.filas[2].importe_imputacion_csv is None
+
+    # Caso G: Error 68 en prestamo mellizo sin cuotas impagas (#338870) usa prestamo sugerido con cuota impaga (#338871)
+    lotes_castillo = [LoteOracleInfo(idcobro=368901, periodo_haber="202512", fecha_recepcion="2026-02-05")]
+    cobros_castillo = [
+        CobroDetalleOracle(368901, 1, "18107776", 68, 338870, 3, Decimal("43304.25"), "202512", "CUOTA INEXISTENTE"),
+    ]
+    cuotas_castillo = [
+        CuotaMvOracle("18107776", "CASTILLO", 338870, "SALDADO", Decimal("43304.25"), 12, "202512", Decimal("0.00")),
+        CuotaMvOracle("18107776", "CASTILLO", 338871, "ACT LIQUIDADO", Decimal("43304.25"), 11, "202511", Decimal("43304.25")),
+    ]
+    res_castillo = evaluar_control_simple_catalinas(
+        [_fila("18107776", 43304.25, fecha="2025-12-30", fila_excel=28)],
+        lotes_castillo,
+        cobros_castillo,
+        haber_estricto=True,
+        usar_margen_flexible=True,
+        tolerancia_pct=0.05,
+        cuotas_oracle=cuotas_castillo,
+    )
+    assert res_castillo.filas[0].subestado_flexible == "IMPORTE_EXACTO"
+    assert res_castillo.filas[0].idprestamo == 338871
+    assert res_castillo.filas[0].haber_imputacion_csv == "202511"
+    assert res_castillo.filas[0].importe_imputacion_csv == 43304.25
+
 
 def test_auditoria_lotes_05_detecta_mes_faltante_desfase_demora_y_cancelacion():
     """Valida Reporte 05: clasificacion de lotes, mes 202601 faltante y alertas operativas."""

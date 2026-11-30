@@ -20,6 +20,7 @@ import {
 } from '../src/features/reportes_extra/catalinasConciliacion.ts';
 import {
   claseBadgeEstadoControlSimple,
+  construirCsvImputacionCatalinas,
   construirTablaExcelControlSimple,
   etiquetaEstadoControlSimple,
 } from '../src/features/reportes_extra/catalinasControlSimple.ts';
@@ -186,6 +187,8 @@ test('exportadores ExcelJS de 02 y 03 arman libros válidos con sus hojas', () =
         idprestamo: 328748,
         cuota_periodo: '2023-10',
         numero_cuota: null,
+        haber_imputacion_csv: '202310',
+        importe_imputacion_csv: 2541.3,
         detalle_oracle: 'Error 68: CUOTA INEXISTENTE',
       },
     ])
@@ -304,4 +307,78 @@ test('construirPayloadLotes y exportadores ExcelJS de Reporte 05 validan y arman
   assert.equal(libro.worksheets.length, 2);
   assert.equal(etiquetaClasificacionLote('MASIVO'), 'Masivo Huarpes');
   assert.equal(etiquetaClasificacionLote('CANCELACION'), 'Cancelación anticipada');
+});
+
+test('construirCsvImputacionCatalinas genera CSV sin cabecera solo para exactos y flexibles sin repetir haber', () => {
+  const filas = [
+    {
+      fila_excel: 1,
+      fecha: '2026-04-30',
+      dni: '20003880',
+      nombre: 'TORRES',
+      importe: 2746.78,
+      estado: 'NO_COBRADO',
+      cobrado_en_otro_periodo: false,
+      subestado_flexible: 'DENTRO_FLEXIBLE',
+      importe_cercano: 2746.72,
+      diferencia_importe: 0.06,
+      diferencia_pct: 0,
+      idcobro: 370057,
+      periodo_haber_lote: '202604',
+      fecha_recepcion_lote: '2026-07-15',
+      idprestamo: 338551,
+      cuota_periodo: '2025-12',
+      numero_cuota: null,
+      haber_imputacion_csv: '202512',
+      importe_imputacion_csv: 2746.72,
+      detalle_oracle: 'Error -1',
+    },
+    {
+      fila_excel: 2,
+      fecha: '2026-04-30',
+      dni: '32399362',
+      nombre: 'MARTINEZ',
+      importe: 98981.14,
+      estado: 'NO_COBRADO',
+      cobrado_en_otro_periodo: false,
+      subestado_flexible: 'IMPORTE_EXACTO',
+      importe_cercano: 98981.14,
+      diferencia_importe: 0,
+      diferencia_pct: 0,
+      idcobro: 370057,
+      periodo_haber_lote: '202604',
+      fecha_recepcion_lote: '2026-07-15',
+      idprestamo: 339846,
+      cuota_periodo: '2026-04',
+      numero_cuota: null,
+      haber_imputacion_csv: '202604',
+      importe_imputacion_csv: 98981.14,
+      detalle_oracle: 'Error -1',
+    },
+    {
+      fila_excel: 3,
+      fecha: '2026-04-30',
+      dni: '34776005',
+      nombre: 'MONTENEGRO',
+      importe: 4825.33,
+      estado: 'NO_COBRADO',
+      cobrado_en_otro_periodo: false,
+      subestado_flexible: 'ATENCION',
+      importe_cercano: 7052.4,
+      diferencia_importe: -2227.07,
+      diferencia_pct: 31.58,
+      idcobro: 370057,
+      periodo_haber_lote: '202604',
+      fecha_recepcion_lote: '2026-07-15',
+      idprestamo: null,
+      cuota_periodo: null,
+      numero_cuota: null,
+      haber_imputacion_csv: null,
+      importe_imputacion_csv: null,
+      detalle_oracle: 'Fuera del flexible',
+    },
+  ];
+
+  const csv = construirCsvImputacionCatalinas(filas, 68);
+  assert.equal(csv, '68,338551,202512,2746.72\r\n68,339846,202604,98981.14');
 });
