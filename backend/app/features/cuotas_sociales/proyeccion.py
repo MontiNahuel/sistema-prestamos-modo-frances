@@ -3,11 +3,11 @@ from collections import defaultdict
 from datetime import date
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StringConstraints, computed_field
+from pydantic import BaseModel, Field, StringConstraints, computed_field, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -32,17 +32,25 @@ class Paquete(BaseModel):
     tipo_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list)
     paquete_ids: list[UUID] = Field(default_factory=list)
     fecha_alta_desde: date | None = None
+    fecha_alta_hasta: date | None = None
+
+    @model_validator(mode='after')
+    def validar_rango_alta(self):
+        if self.fecha_alta_desde and self.fecha_alta_hasta and self.fecha_alta_desde > self.fecha_alta_hasta:
+            raise ValueError('La fecha de alta desde no puede ser posterior a la fecha hasta.')
+        return self
 
 
 class Configuracion(BaseModel):
     version: int = Field(ge=0)
     paquetes: list[Paquete]
+    admite_fecha_alta_hasta: Literal[True] = True
 
     @computed_field
     @property
     def paquetes_con_fecha_alta(self) -> list[UUID]:
         return [id_paquete for id_paquete, tipos in _expandir(self.paquetes).items()
-                if any(fecha is not None for fecha in tipos.values())]
+                if any(rangos != SIN_CORTE for rangos in tipos.values())]
 
 
 class Seleccion(BaseModel):
@@ -53,18 +61,36 @@ class Seleccion(BaseModel):
     motivos_exclusion: set[str] | None = None
 
 
-TiposPorFecha = dict[int, date | None]
+RangoAlta = tuple[date | None, date | None]
+RangosAlta = frozenset[RangoAlta]
+TiposPorFecha = dict[int, RangosAlta]
+SIN_CORTE: RangosAlta = frozenset({(None, None)})
 
 
 def _unir_tipos(*grupos: TiposPorFecha) -> TiposPorFecha:
     """Un tipo entra si cumple al menos uno de los caminos por los que fue incluido."""
     unidos: TiposPorFecha = {}
     for grupo in grupos:
-        for tipo, fecha in grupo.items():
-            actual = unidos.get(tipo)
-            if tipo not in unidos or fecha is None or (actual is not None and fecha < actual):
-                unidos[tipo] = fecha
+        for tipo, rangos in grupo.items():
+            combinados = unidos.get(tipo, frozenset()) | rangos
+            unidos[tipo] = SIN_CORTE if (None, None) in combinados else combinados
     return unidos
+
+
+def _acotar(rangos: RangosAlta, desde: date | None, hasta: date | None) -> RangosAlta:
+    interseccion = set()
+    for inicio, fin in rangos:
+        inferior = max((f for f in (inicio, desde) if f is not None), default=None)
+        superior = min((f for f in (fin, hasta) if f is not None), default=None)
+        if inferior is None or superior is None or inferior <= superior:
+            interseccion.add((inferior, superior))
+    return frozenset(interseccion)
+
+
+def _rangos_publicos(rangos: RangosAlta) -> list[dict[str, date | None]]:
+    return [{'desde': desde, 'hasta': hasta} for desde, hasta in sorted(
+        rangos, key=lambda intervalo: (intervalo[0] or date.min, intervalo[1] or date.max),
+    )]
 
 
 def _expandir(paquetes: list[Paquete]) -> dict[UUID, TiposPorFecha]:
@@ -81,10 +107,10 @@ def _expandir(paquetes: list[Paquete]) -> dict[UUID, TiposPorFecha]:
     try:
         for id_paquete in orden.static_order():
             paquete = por_id[id_paquete]
-            incluidos = _unir_tipos(dict.fromkeys(paquete.tipo_ids), *(tipos[hijo] for hijo in paquete.paquete_ids))
-            desde = paquete.fecha_alta_desde
-            if desde is not None:
-                incluidos = {tipo: max(desde, fecha) if fecha is not None else desde for tipo, fecha in incluidos.items()}
+            incluidos = _unir_tipos(dict.fromkeys(paquete.tipo_ids, SIN_CORTE), *(tipos[hijo] for hijo in paquete.paquete_ids))
+            desde, hasta = paquete.fecha_alta_desde, paquete.fecha_alta_hasta
+            if desde is not None or hasta is not None:
+                incluidos = {tipo: _acotar(rangos, desde, hasta) for tipo, rangos in incluidos.items()}
             tipos[id_paquete] = incluidos
     except CycleError as exc:
         raise HTTPException(422, 'Un paquete no puede contenerse a sí mismo, ni a través de otros paquetes.') from exc
@@ -185,14 +211,14 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
     omitidos = set(req.omitir_fecha_alta_paquete_ids)
     if not omitidos.issubset(seleccionados):
         raise HTTPException(422, 'Elegí los paquetes antes de cambiar su filtro de alta.')
-    por_paquete = {p.id: dict.fromkeys(paquetes[p.id]) if p.id in omitidos else paquetes[p.id] for p in elegidos}
+    por_paquete = {p.id: dict.fromkeys(paquetes[p.id], SIN_CORTE) if p.id in omitidos else paquetes[p.id] for p in elegidos}
     tipos_elegidos = _unir_tipos(*por_paquete.values())
     motivos = set()
     if req.excluir_por_ultima_respuesta:
         motivos = set(MOTIVOS_PREDETERMINADOS) if req.motivos_exclusion is None else req.motivos_exclusion
         if motivos - MOTIVOS_RESPUESTA.keys():
             raise HTTPException(422, 'Algún motivo de exclusión ya no está disponible. Recargá el reporte.')
-    por_fecha = any(fecha is not None for tipos in por_paquete.values() for fecha in tipos.values())
+    por_fecha = any(rangos != SIN_CORTE for tipos in por_paquete.values() for rangos in tipos.values())
     catalogo = {}
     padron = defaultdict(list)
     if motivos:
@@ -213,10 +239,13 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
     valor = DEFAULT_CUOTA_SOCIAL_CENTAVOS
 
     @cache
-    def contar(tipo: int, desde: date | None) -> tuple[int, int, int]:
+    def contar(tipo: int, rangos: RangosAlta) -> tuple[int, int, int]:
         personas = no_activos = descartes = 0
         for fecha, activos, inactivos, descartados in padron[tipo]:
-            if desde is None or (fecha is not None and fecha >= desde):
+            if rangos == SIN_CORTE or (fecha is not None and any(
+                (desde is None or fecha >= desde) and (hasta is None or fecha <= hasta)
+                for desde, hasta in rangos
+            )):
                 personas += activos
                 no_activos += inactivos
                 descartes += descartados
@@ -224,8 +253,8 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
 
     def resumen(tipos: TiposPorFecha) -> dict[str, int]:
         personas = no_activos = descartes = 0
-        for tipo, fecha in tipos.items():
-            activos, inactivos, descartados = contar(tipo, fecha)
+        for tipo, rangos in tipos.items():
+            activos, inactivos, descartados = contar(tipo, rangos)
             personas += activos
             no_activos += inactivos
             descartes += descartados
@@ -240,12 +269,12 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
         'paquetes': [{
             'nombre': p.nombre,
             **resumen(por_paquete[p.id]),
-            'fechas_alta_desde': sorted({fecha for fecha in por_paquete[p.id].values() if fecha is not None}),
-            'incluye_tipos_sin_fecha': None in por_paquete[p.id].values(),
+            'rangos_alta': _rangos_publicos(frozenset().union(*por_paquete[p.id].values())),
+            'tipos_sin_rango_alta': sum(not rangos for rangos in por_paquete[p.id].values()),
             'omite_fecha_alta': p.id in omitidos,
         } for p in elegidos],
         'detalle': [
-            {**tipo, 'fecha_alta_desde': tipos_elegidos[id_tipo], **resumen({id_tipo: tipos_elegidos[id_tipo]})}
+            {**tipo, 'rangos_alta': _rangos_publicos(tipos_elegidos[id_tipo]), **resumen({id_tipo: tipos_elegidos[id_tipo]})}
             for id_tipo, tipo in catalogo.items() if id_tipo in tipos_elegidos
         ],
     }

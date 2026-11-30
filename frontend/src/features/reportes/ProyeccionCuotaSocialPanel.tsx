@@ -14,14 +14,27 @@ const accionSecundaria = 'cursor-pointer border-0 bg-transparent px-2 py-2 text-
 const fechaLocal = (iso: string) => iso.split('-').reverse().join('/');
 
 interface Tipo { id: number; nombre: string; activo: boolean }
-interface Paquete { id: string; nombre: string; tipo_ids: number[]; paquete_ids: string[]; fecha_alta_desde?: string | null }
-interface Configuracion { version: number; paquetes: Paquete[]; paquetes_con_fecha_alta?: string[] }
+interface Paquete {
+  id: string;
+  nombre: string;
+  tipo_ids: number[];
+  paquete_ids: string[];
+  fecha_alta_desde?: string | null;
+  fecha_alta_hasta?: string | null;
+}
+interface Configuracion {
+  version: number;
+  paquetes: Paquete[];
+  paquetes_con_fecha_alta?: string[];
+  admite_fecha_alta_hasta?: boolean;
+}
 interface MotivoRespuesta { id: string; nombre: string; excluir_por_defecto: boolean }
+interface RangoAlta { desde?: string | null; hasta?: string | null }
 interface Resumen { personas: number; tipos: number; esperado_centavos: number; no_activos?: number; descartados_ultima_respuesta?: number }
 interface ResumenPaquete extends Resumen {
   nombre: string;
-  fechas_alta_desde?: string[];
-  incluye_tipos_sin_fecha?: boolean;
+  rangos_alta?: RangoAlta[];
+  tipos_sin_rango_alta?: number;
   omite_fecha_alta?: boolean;
 }
 interface Proyeccion extends Resumen {
@@ -29,7 +42,7 @@ interface Proyeccion extends Resumen {
   filtra_ultima_respuesta?: boolean;
   motivos_aplicados?: string[];
   paquetes: ResumenPaquete[];
-  detalle: (Tipo & Omit<Resumen, 'tipos'> & { fecha_alta_desde?: string | null })[];
+  detalle: (Tipo & Omit<Resumen, 'tipos'> & { rangos_alta?: RangoAlta[] })[];
 }
 
 function alternar<T>(elementos: T[], valor: T): T[] {
@@ -42,14 +55,27 @@ const columnas: Columna[] = [
   { key: 'no_activos', titulo: 'No activos descartados', tipo: 'numero' },
   { key: 'esperado_centavos', titulo: 'Cobranza esperada', tipo: 'dinero' },
 ];
-const columnaAlta = { key: 'filtro_alta', titulo: 'Fecha mínima de alta' };
+const columnaAlta = { key: 'filtro_alta', titulo: 'Rango de alta' };
 const columnaRespuesta: Columna = { key: 'descartados_ultima_respuesta', titulo: 'Descartados por respuesta bancaria', tipo: 'numero' };
+
+function formatearRangoAlta({ desde, hasta }: RangoAlta): string {
+  if (desde && hasta) return `desde ${fechaLocal(desde)} hasta ${fechaLocal(hasta)}`;
+  if (desde) return `desde ${fechaLocal(desde)}`;
+  if (hasta) return `hasta ${fechaLocal(hasta)}`;
+  return 'sin filtro de alta';
+}
+
+function describirRangosAlta(rangos?: RangoAlta[]): string {
+  if (rangos === undefined) return 'Sin filtro de alta';
+  if (!rangos.length) return 'Sin fechas compatibles';
+  return rangos.map(formatearRangoAlta).join(' · ');
+}
 
 function describirFiltroAlta(paquete: ResumenPaquete): string {
   if (paquete.omite_fecha_alta) return 'Filtro desactivado';
-  if (!paquete.fechas_alta_desde?.length) return 'Sin fecha mínima';
-  const fechas = paquete.fechas_alta_desde.map(fechaLocal).join(', ');
-  return paquete.incluye_tipos_sin_fecha ? `${fechas} · Algunos tipos sin fecha mínima` : fechas;
+  const descripcion = describirRangosAlta(paquete.rangos_alta);
+  return paquete.tipos_sin_rango_alta && paquete.rangos_alta?.length
+    ? `${descripcion} · ${numero(paquete.tipos_sin_rango_alta)} sin fechas compatibles` : descripcion;
 }
 
 function EtiquetaDescarte({ cantidad, singular, plural }: { cantidad?: number; singular: string; plural: string }) {
@@ -122,7 +148,8 @@ export function ProyeccionCuotaSocialPanel() {
     .map(id => ({ id, nombre: `Tipo #${id} sin catálogo`, activo: false }))];
   const tiposVisibles = tiposConGuardados.filter(t => coincide(`${t.id} ${t.nombre}`, filtroTipos) &&
     (!soloElegidos || borrador?.tipo_ids.includes(t.id)));
-  const muestraFechaAlta = resultado?.datos.paquetes.some(p => p.omite_fecha_alta || p.fechas_alta_desde?.length);
+  const muestraFechaAlta = resultado?.datos.paquetes.some(p => p.omite_fecha_alta || p.tipos_sin_rango_alta ||
+    p.rangos_alta?.some(r => r.desde || r.hasta));
 
   function recargar() {
     setConfig(null);
@@ -202,9 +229,9 @@ export function ProyeccionCuotaSocialPanel() {
     const columnasExcel = [...columnas, columnaAlta, ...(datos.filtra_ultima_respuesta ? [columnaRespuesta] : [])];
     const reporte: Reporte = {
       titulo: 'Proyección de cuotas sociales', columnas: columnasExcel,
-      filas: datos.detalle.map(({ nombre, personas, esperado_centavos, no_activos, fecha_alta_desde, descartados_ultima_respuesta }) => ({
+      filas: datos.detalle.map(({ nombre, personas, esperado_centavos, no_activos, rangos_alta, descartados_ultima_respuesta }) => ({
         nombre, personas, esperado_centavos, no_activos: no_activos ?? null,
-        filtro_alta: fecha_alta_desde ? fechaLocal(fecha_alta_desde) : 'Sin fecha mínima',
+        filtro_alta: describirRangosAlta(rangos_alta),
         descartados_ultima_respuesta: descartados_ultima_respuesta ?? null,
       })),
       resumen: [
@@ -274,7 +301,9 @@ export function ProyeccionCuotaSocialPanel() {
                   setFechasOmitidas(ids => alternar(ids, p.id));
                   setResultado(null);
                 }} />
-              {p.fecha_alta_desde ? `Aplicar alta desde ${fechaLocal(p.fecha_alta_desde)}` : 'Aplicar fechas de alta guardadas'}
+              {p.fecha_alta_desde || p.fecha_alta_hasta
+                ? `Aplicar alta ${formatearRangoAlta({ desde: p.fecha_alta_desde, hasta: p.fecha_alta_hasta })}`
+                : 'Aplicar fechas de alta guardadas'}
             </label>}
             <button type="button" className={accionSecundaria} aria-label={`Editar ${p.nombre}`} disabled={!!ocupado} onClick={() => editar(p)}>Editar</button>
           </li>)}
@@ -316,16 +345,22 @@ export function ProyeccionCuotaSocialPanel() {
     {borrador && <form className="reportes-resultado p-5 space-y-4" onSubmit={e => { e.preventDefault(); void guardar(borrador); }}>
       <h3 className="font-semibold">{paquetes.some(p => p.id === borrador.id) ? 'Editar paquete' : 'Nuevo paquete'}</h3>
       {errorEdicion && <div className="reportes-error" role="alert">{errorEdicion}{configDesactualizada && <button type="button" className={accionSecundaria} onClick={recargar}>Recargar paquetes</button>}</div>}
-      <div className="grid max-w-3xl gap-4 sm:grid-cols-2">
+      <div className="grid max-w-4xl gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <label className="flex flex-col gap-1 text-sm font-semibold">Nombre del paquete
           <input ref={nombrePaquete} required maxLength={100} value={borrador.nombre} disabled={!!ocupado} onChange={e => setBorrador({ ...borrador, nombre: e.target.value })} />
         </label>
-        <label className="flex flex-col gap-1 text-sm font-semibold">Fecha mínima de alta (opcional)
-          <input type="date" value={borrador.fecha_alta_desde ?? ''} disabled={!!ocupado} aria-describedby="proyeccion-ayuda-alta"
+        <label className="flex flex-col gap-1 text-sm font-semibold">Fecha de alta desde (opcional)
+          <input type="date" value={borrador.fecha_alta_desde ?? ''} max={borrador.fecha_alta_hasta ?? undefined}
+            disabled={!!ocupado} aria-describedby="proyeccion-ayuda-alta"
             onChange={e => setBorrador({ ...borrador, fecha_alta_desde: e.target.value || null })} />
         </label>
+        {config?.admite_fecha_alta_hasta && <label className="flex flex-col gap-1 text-sm font-semibold">Fecha de alta hasta (opcional)
+          <input type="date" value={borrador.fecha_alta_hasta ?? ''} min={borrador.fecha_alta_desde ?? undefined}
+            disabled={!!ocupado} aria-describedby="proyeccion-ayuda-alta"
+            onChange={e => setBorrador({ ...borrador, fecha_alta_hasta: e.target.value || null })} />
+        </label>}
       </div>
-      <p id="proyeccion-ayuda-alta">Incluye altas desde ese día en todo el paquete. Podés desactivar el filtro al consultar.</p>
+      <p id="proyeccion-ayuda-alta">Se incluyen los días de inicio y de tope. Podés desactivar el filtro al consultar.</p>
       <div className="grid items-start gap-5 lg:grid-cols-2">
         <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0" disabled={!!ocupado}>
           <legend className="mb-2 p-0 font-semibold">Tipos de préstamo ({borrador.tipo_ids.length})</legend>
@@ -363,7 +398,7 @@ export function ProyeccionCuotaSocialPanel() {
           <h3 id="resultado-proyeccion">Cobranza esperada</h3>
           <strong className="text-2xl tabular-nums">{formatMoney(resultado.datos.esperado_centavos)}</strong>
           <p>{numero(resultado.datos.personas)} personas únicas × {formatMoney(resultado.datos.valor_centavos)} · {numero(resultado.datos.tipos)} tipos</p>
-          {muestraFechaAlta && resultado.datos.paquetes.length === 1 && <p>Fecha mínima de alta · {describirFiltroAlta(resultado.datos.paquetes[0])}</p>}
+          {muestraFechaAlta && resultado.datos.paquetes.length === 1 && <p>Rango de alta · {describirFiltroAlta(resultado.datos.paquetes[0])}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             <NoActivos cantidad={resultado.datos.no_activos} />
             {resultado.datos.filtra_ultima_respuesta && <EtiquetaDescarte cantidad={resultado.datos.descartados_ultima_respuesta ?? 0}
@@ -377,7 +412,7 @@ export function ProyeccionCuotaSocialPanel() {
         <p className="px-5 pb-3">Los paquetes pueden compartir tipos. Cada persona se cuenta una vez en el total general.</p>
         <div className="reportes-tabla" tabIndex={0} aria-label="Subtotales por paquete">
           <table>
-            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">No activos</th><th scope="col">Cobranza esperada</th>{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
+            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">No activos</th><th scope="col">Cobranza esperada</th>{muestraFechaAlta && <th scope="col">{columnaAlta.titulo}</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
             <tbody>{resultado.datos.paquetes.map(p => <tr key={p.nombre}>
               <td>{p.nombre}</td><td>{numero(p.tipos)}</td><td>{numero(p.personas)}</td>
               <td><NoActivos cantidad={p.no_activos} /></td><td>{formatMoney(p.esperado_centavos)}</td>
@@ -391,11 +426,11 @@ export function ProyeccionCuotaSocialPanel() {
         <summary className="cursor-pointer px-5 py-3 font-semibold">Ver desglose por tipo de préstamo</summary>
         <div className="reportes-tabla" tabIndex={0} aria-label="Desglose por tipo de préstamo">
           <table>
-            <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
+            <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}{muestraFechaAlta && <th scope="col">{columnaAlta.titulo}</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
             <tbody>{resultado.datos.detalle.map(t => <tr key={t.id}>
               <td>{t.nombre}</td><td>{numero(t.personas)}</td><td>{t.no_activos === undefined ? '—' : numero(t.no_activos)}</td>
               <td>{formatMoney(t.esperado_centavos)}</td>
-              {muestraFechaAlta && <td>{t.fecha_alta_desde ? fechaLocal(t.fecha_alta_desde) : 'Sin fecha mínima'}</td>}
+              {muestraFechaAlta && <td>{describirRangosAlta(t.rangos_alta)}</td>}
               {resultado.datos.filtra_ultima_respuesta && <td>{numero(t.descartados_ultima_respuesta ?? 0)}</td>}
             </tr>)}</tbody>
           </table>

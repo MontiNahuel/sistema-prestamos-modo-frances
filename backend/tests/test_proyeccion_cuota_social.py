@@ -91,7 +91,7 @@ def test_paquetes_privados_con_anidacion_y_total_sin_duplicar(app):
     assert http.put(URL + '/paquetes', json=payload).status_code == 409
 
     otro = iniciar(app, 8)
-    assert otro.get(URL + '/paquetes').json() == {'version': 0, 'paquetes': [], 'paquetes_con_fecha_alta': []}
+    assert otro.get(URL + '/paquetes').json() == {'version': 0, 'paquetes': [], 'paquetes_con_fecha_alta': [], 'admite_fecha_alta_hasta': True}
     assert otro.post(URL + '/calcular', json={**seleccion, 'version': 0}).status_code == 404
 
 
@@ -104,7 +104,7 @@ def test_rechaza_ciclos_referencias_inexistentes_y_tipos_fuera_de_catalogo(app):
     assert http.put(URL + '/paquetes', json={'version': 0, 'paquetes': [uno, dos]}).status_code == 422
     assert http.put(URL + '/paquetes', json={'version': 0, 'paquetes': [dos]}).status_code == 422
     assert http.put(URL + '/paquetes', json={'version': 0, 'paquetes': [paquete('Otro', [99])]}).status_code == 422
-    assert http.get(URL + '/paquetes').json() == {'version': 0, 'paquetes': [], 'paquetes_con_fecha_alta': []}
+    assert http.get(URL + '/paquetes').json() == {'version': 0, 'paquetes': [], 'paquetes_con_fecha_alta': [], 'admite_fecha_alta_hasta': True}
 
 
 def test_fecha_de_alta_inclusiva_por_paquete_y_omision_sin_cambiar_guardado(app):
@@ -122,7 +122,10 @@ def test_fecha_de_alta_inclusiva_por_paquete_y_omision_sin_cambiar_guardado(app)
     resultado = http.post(URL + '/calcular', json=seleccion).json()
     assert (resultado['personas'], resultado['no_activos'], resultado['esperado_centavos']) == (8, 3, 4_400_000)
     assert [p['personas'] for p in resultado['paquetes']] == [7, 4]
-    assert [t['fecha_alta_desde'] for t in resultado['detalle']] == ['2026-06-01', '2026-07-01']
+    assert [t['rangos_alta'] for t in resultado['detalle']] == [
+        [{'desde': '2026-06-01', 'hasta': None}, {'desde': '2026-07-01', 'hasta': None}],
+        [{'desde': '2026-07-01', 'hasta': None}],
+    ]
 
     consulta_sin_fecha = {**seleccion, 'omitir_fecha_alta_paquete_ids': [base['id']]}
     sin_corte_base = http.post(URL + '/calcular', json=consulta_sin_fecha).json()
@@ -138,7 +141,46 @@ def test_fecha_de_alta_inclusiva_por_paquete_y_omision_sin_cambiar_guardado(app)
 
     solapados = http.post(URL + '/calcular', json={**seleccion, 'paquete_ids': [base['id'], sin_fecha['id']]}).json()
     assert solapados['personas'] == 10
-    assert solapados['detalle'][0]['fecha_alta_desde'] is None
+    assert solapados['detalle'][0]['rangos_alta'] == [{'desde': None, 'hasta': None}]
+
+
+def test_fecha_tope_y_union_de_rangos_separados(app):
+    http = iniciar(app, 7)
+    enero = paquete('Hasta enero', [2], fecha_alta_hasta='2026-01-01')
+    julio = paquete('Julio', [2], fecha_alta_desde='2026-07-01', fecha_alta_hasta='2026-07-01')
+    ambos = paquete('Enero y julio', hijos=[enero['id'], julio['id']])
+    acotado = paquete('Con tope de junio', hijos=[ambos['id']], fecha_alta_hasta='2026-06-01')
+    disjunto = paquete('Solo junio', hijos=[ambos['id']], fecha_alta_desde='2026-06-01', fecha_alta_hasta='2026-06-01')
+    guardado = http.put(URL + '/paquetes', json={'version': 0, 'paquetes': [enero, julio, ambos, acotado, disjunto]})
+    assert guardado.status_code == 200, guardado.text
+    config = guardado.json()
+    assert config['admite_fecha_alta_hasta']
+    assert config['paquetes'][0]['fecha_alta_desde'] is None
+    assert config['paquetes'][0]['fecha_alta_hasta'] == '2026-01-01'
+
+    def calcular(paquetes, omitir=()):
+        response = http.post(URL + '/calcular', json={
+            'version': config['version'], 'paquete_ids': [p['id'] for p in paquetes],
+            'omitir_fecha_alta_paquete_ids': [p['id'] for p in omitir],
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    normal = calcular([enero, julio, ambos])
+    assert (normal['personas'], normal['no_activos'], normal['esperado_centavos']) == (5, 1, 2_750_000)
+    assert normal['detalle'][0]['rangos_alta'] == [
+        {'desde': None, 'hasta': '2026-01-01'}, {'desde': '2026-07-01', 'hasta': '2026-07-01'},
+    ]
+    assert calcular([acotado])['personas'] == 2
+    vacio = calcular([disjunto])
+    assert vacio['personas'] == 0
+    assert vacio['paquetes'][0]['tipos_sin_rango_alta'] == 1
+    assert calcular([disjunto], [disjunto])['personas'] == 10
+    assert http.get(URL + '/paquetes').json() == config
+
+    enero['fecha_alta_desde'] = '2026-02-01'
+    r = http.put(URL + '/paquetes', json={'version': config['version'], 'paquetes': [enero]})
+    assert r.status_code == 422
 
 
 def test_cruce_por_identidad_y_ultima_respuesta_definitiva():
