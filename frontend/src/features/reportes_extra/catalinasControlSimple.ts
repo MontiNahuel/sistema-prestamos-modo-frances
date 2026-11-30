@@ -32,6 +32,7 @@ export interface CatalinasControlSimpleFilaResult {
   fecha_recepcion_lote: string | null;
   idprestamo: number | null;
   cuota_periodo: string | null;
+  numero_cuota: string | null;
   detalle_oracle: string;
 }
 
@@ -117,6 +118,7 @@ export function construirTablaExcelControlSimple(
       { key: 'periodo_haber_lote', titulo: 'Período Haber Lote' },
       { key: 'fecha_recepcion_lote', titulo: 'Fecha Recepción', tipo: 'fecha' },
       { key: 'idprestamo', titulo: 'ID Préstamo', tipo: 'numero' },
+      { key: 'numero_cuota', titulo: 'Cuota' },
       { key: 'cuota_periodo', titulo: 'Período Cuota' },
       { key: 'detalle_oracle', titulo: 'Detalle / Error Oracle' },
     ],
@@ -137,6 +139,7 @@ export function construirTablaExcelControlSimple(
       periodo_haber_lote: f.periodo_haber_lote,
       fecha_recepcion_lote: f.fecha_recepcion_lote,
       idprestamo: f.idprestamo,
+      numero_cuota: f.estado === 'COBRADO' ? (f.numero_cuota ?? '-') : '-',
       cuota_periodo: f.cuota_periodo,
       detalle_oracle: f.detalle_oracle,
     })),

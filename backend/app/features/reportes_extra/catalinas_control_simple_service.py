@@ -24,7 +24,6 @@ from app.features.reportes_extra.catalinas_conciliacion_service import (
     ORACLE_IN_CHUNK_SIZE,
     _cargar_cobros_detalle,
     _cargar_cuotas_mv_por_dnis,
-    _cargar_lotes_oracle,
 )
 from app.features.reportes_extra.catalinas_schemas import (
     CatalinasExcelFilaInput,
@@ -42,13 +41,41 @@ SQL_LOTES_DESDE_PERIODO = """
 SELECT
   c.idcobro,
   c.periodo_haber,
-  TO_CHAR(c.fecharecepcion, 'YYYY-MM-DD') AS fecha_recepcion
+  TO_CHAR(c.fecharecepcion, 'YYYY-MM-DD') AS fecha_recepcion,
+  MAX(CASE WHEN cd.idprestador = 68 AND cd.idestadocobro = 2 AND cd.importe > 0 THEN cd.periodohaber END) AS max_cuota_68,
+  NVL(c.cantregistros, 0) AS cant_registros
 FROM prestaprod.cobro c
+LEFT JOIN prestaprod.cobrodetalle cd ON cd.idcobro = c.idcobro AND cd.idprestador = 68
 WHERE c.idcanal = 12
   AND c.idtipocobro IN (1, 5)
   AND c.periodo_haber IS NOT NULL
   AND c.periodo_haber >= :periodo_desde
+GROUP BY c.idcobro, c.periodo_haber, c.fecharecepcion, c.cantregistros
 ORDER BY c.periodo_haber, c.fecharecepcion, c.idcobro
+""".strip()
+
+SQL_LOTES_POR_PERIODOS_META = """
+SELECT
+  c.idcobro,
+  c.periodo_haber,
+  TO_CHAR(c.fecharecepcion, 'YYYY-MM-DD') AS fecha_recepcion,
+  MAX(CASE WHEN cd.idprestador = 68 AND cd.idestadocobro = 2 AND cd.importe > 0 THEN cd.periodohaber END) AS max_cuota_68,
+  NVL(c.cantregistros, 0) AS cant_registros
+FROM prestaprod.cobro c
+LEFT JOIN prestaprod.cobrodetalle cd ON cd.idcobro = c.idcobro AND cd.idprestador = 68
+WHERE c.idcanal = 12
+  AND c.idtipocobro IN (1, 5)
+  AND c.periodo_haber IN ({placeholders})
+GROUP BY c.idcobro, c.periodo_haber, c.fecharecepcion, c.cantregistros
+ORDER BY c.periodo_haber, c.fecharecepcion, c.idcobro
+""".strip()
+
+SQL_PERIODOS_CON_LOTE = """
+SELECT DISTINCT c.periodo_haber
+FROM prestaprod.cobro c
+WHERE c.idcanal = 12
+  AND c.idtipocobro IN (1, 5)
+  AND c.periodo_haber IS NOT NULL
 """.strip()
 
 
@@ -115,6 +142,7 @@ class CatalinasControlSimpleFilaResult(BaseModel):
     fecha_recepcion_lote: Optional[str] = None
     idprestamo: Optional[int] = None
     cuota_periodo: Optional[str] = None
+    numero_cuota: Optional[str] = None
     detalle_oracle: str
 
 
@@ -171,26 +199,120 @@ def _formatear_error_cobrodetalle(
     return f"{prefijo}: {mov.detalle_error}" if mov.detalle_error else prefijo
 
 
-def _consumir_aplicado_por_cuota(
+def _meses_diferencia(desde_aaaamm: str, hasta_aaaamm: str) -> int:
+    if len(desde_aaaamm) != 6 or len(hasta_aaaamm) != 6:
+        return 0
+    return (int(hasta_aaaamm[:4]) - int(desde_aaaamm[:4])) * 12 + (
+        int(hasta_aaaamm[4:6]) - int(desde_aaaamm[4:6])
+    )
+
+
+def _consumir_aplicado_mismo_periodo(
     pool: list[CobroDetalleOracle],
     importe: Decimal,
-    periodo_cuota: str,
+    periodo_excel: str,
     tolerancia_pct: float = 0.0,
 ) -> list[CobroDetalleOracle]:
-    """Consume un cobro aplicado cuya cuota coincide con el mes del Excel (exacto o dentro de tolerancia)."""
+    """En el mismo periodo_haber, prioriza la cuota == mes del Excel antes que cuotas anteriores."""
     for idx, mov in enumerate(pool):
-        if mov.periodohaber_cuota == periodo_cuota and abs(mov.importe - importe) <= EPSILON:
+        if mov.periodohaber_cuota == periodo_excel and abs(mov.importe - importe) <= EPSILON:
             return [pool.pop(idx)]
     if tolerancia_pct > 0:
         margen = _margen_tolerancia(importe, tolerancia_pct)
         candidatos = [
             (abs(mov.importe - importe), idx)
             for idx, mov in enumerate(pool)
-            if mov.periodohaber_cuota == periodo_cuota and abs(mov.importe - importe) <= margen
+            if mov.periodohaber_cuota == periodo_excel and abs(mov.importe - importe) <= margen
         ]
         if candidatos:
             candidatos.sort(key=lambda item: item[0])
             return [pool.pop(candidatos[0][1])]
+    return _consumir_aplicado(pool, importe, tolerancia_pct=tolerancia_pct)
+
+
+def _cuota_habilitada_para_posterior(
+    mov: CobroDetalleOracle,
+    periodo_excel: str,
+    periodo_lote: str,
+    es_lote_masivo: bool,
+    mes_excel_sin_lote: bool,
+) -> bool:
+    if mov.periodohaber_cuota is None:
+        return True
+    if mov.periodohaber_cuota > periodo_excel:
+        return False
+    if mov.periodohaber_cuota == periodo_excel:
+        return True
+    # Mora vieja (cuota < periodo_excel): evitar que un lote masivo de meses posteriores robe pagos
+    diff_meses = _meses_diferencia(periodo_excel, periodo_lote)
+    if not es_lote_masivo:
+        return diff_meses <= 2
+    return mes_excel_sin_lote and diff_meses <= 1
+
+
+def _consumir_aplicado_en_posterior(
+    pool: list[CobroDetalleOracle],
+    importe: Decimal,
+    periodo_excel: str,
+    periodo_lote: str,
+    es_lote_masivo: bool,
+    mes_excel_sin_lote: bool,
+    tolerancia_pct: float = 0.0,
+) -> list[CobroDetalleOracle]:
+    """Consume un cobro aplicado en lote posterior evitando cuotas futuras y robos de mora vieja."""
+    habilitado = lambda mov: _cuota_habilitada_para_posterior(
+        mov, periodo_excel, periodo_lote, es_lote_masivo, mes_excel_sin_lote
+    )
+
+    # 1) Coincidencia exacta con cuota del mismo mes del Excel
+    for idx, mov in enumerate(pool):
+        if mov.periodohaber_cuota == periodo_excel and abs(mov.importe - importe) <= EPSILON:
+            return [pool.pop(idx)]
+
+    # 2) Coincidencia exacta con cuota anterior habilitada (o sin dato de cuota)
+    for idx, mov in enumerate(pool):
+        if habilitado(mov) and abs(mov.importe - importe) <= EPSILON:
+            return [pool.pop(idx)]
+
+    # 3) Pago agrupado (2 o 3 cuotas del mismo prestamo) donde al menos una cuota este habilitada
+    por_prestamo: dict[Optional[int], list[int]] = defaultdict(list)
+    for idx, mov in enumerate(pool):
+        por_prestamo[mov.idprestamo].append(idx)
+    for indices in por_prestamo.values():
+        if len(indices) < 2:
+            continue
+        for i in range(len(indices)):
+            for j in range(i + 1, len(indices)):
+                ia, ib = indices[i], indices[j]
+                if (
+                    abs(pool[ia].importe + pool[ib].importe - importe) <= EPSILON
+                    and (habilitado(pool[ia]) or habilitado(pool[ib]))
+                ):
+                    b = pool.pop(ib)
+                    a = pool.pop(ia)
+                    return [a, b]
+                for k in range(j + 1, len(indices)):
+                    ic = indices[k]
+                    if (
+                        abs(pool[ia].importe + pool[ib].importe + pool[ic].importe - importe) <= EPSILON
+                        and (habilitado(pool[ia]) or habilitado(pool[ib]) or habilitado(pool[ic]))
+                    ):
+                        c = pool.pop(ic)
+                        b = pool.pop(ib)
+                        a = pool.pop(ia)
+                        return [a, b, c]
+
+    # 4) Dentro de tolerancia % (priorizando cuota == periodo_excel y luego habilitadas)
+    if tolerancia_pct > 0 and pool:
+        margen = _margen_tolerancia(importe, tolerancia_pct)
+        candidatos = [
+            (0 if mov.periodohaber_cuota == periodo_excel else 1, abs(mov.importe - importe), idx)
+            for idx, mov in enumerate(pool)
+            if habilitado(mov) and abs(mov.importe - importe) <= margen
+        ]
+        if candidatos:
+            candidatos.sort(key=lambda item: (item[0], item[1]))
+            return [pool.pop(candidatos[0][2])]
     return []
 
 
@@ -216,24 +338,49 @@ def _buscar_aplicado_en_posteriores(
     lotes_posteriores: list[LoteOracleInfo],
     dni: str,
     importe: Decimal,
-    periodo_obj: str,
+    periodo_excel: str,
     pool_aplicados: dict[tuple[int, str], list[CobroDetalleOracle]],
+    cant_registros_por_lote: dict[int, int],
+    mes_excel_sin_lote: bool,
     tolerancia_pct: float = 0.0,
 ) -> tuple[list[CobroDetalleOracle], Optional[LoteOracleInfo]]:
-    """Prioriza lotes posteriores cuya cuota sea del mes buscado; si no, el lote posterior mas cercano."""
+    """Busca en lotes posteriores priorizando cuota == mes del Excel y filtrando robos de mora vieja."""
     for lote in lotes_posteriores:
-        consumidos = _consumir_aplicado_por_cuota(
-            pool_aplicados[(lote.idcobro, dni)], importe, periodo_obj, tolerancia_pct=tolerancia_pct
-        )
-        if consumidos:
-            return consumidos, lote
+        pool = pool_aplicados[(lote.idcobro, dni)]
+        for idx, mov in enumerate(pool):
+            if mov.periodohaber_cuota == periodo_excel and abs(mov.importe - importe) <= EPSILON:
+                return [pool.pop(idx)], lote
     for lote in lotes_posteriores:
-        consumidos = _consumir_aplicado(
-            pool_aplicados[(lote.idcobro, dni)], importe, tolerancia_pct=tolerancia_pct
+        es_masivo = cant_registros_por_lote.get(lote.idcobro, 0) >= 500
+        consumidos = _consumir_aplicado_en_posterior(
+            pool_aplicados[(lote.idcobro, dni)],
+            importe,
+            periodo_excel,
+            lote.periodo_haber,
+            es_masivo,
+            mes_excel_sin_lote,
+            tolerancia_pct=tolerancia_pct,
         )
         if consumidos:
             return consumidos, lote
     return [], None
+
+
+def _es_lote_de_mes_anterior_huerfano(
+    lote: LoteOracleInfo,
+    periodo_excel: str,
+    max_cuota_por_lote: dict[int, str],
+    periodos_con_lote: set[str],
+) -> bool:
+    """Detecta lotes cargados bajo periodo P cuyas cuotas llegan solo hasta Q < P cuando Q no tiene lotes propios."""
+    max_cuota = max_cuota_por_lote.get(lote.idcobro)
+    if not max_cuota:
+        return False
+    return (
+        max_cuota < lote.periodo_haber
+        and max_cuota < periodo_excel
+        and max_cuota not in periodos_con_lote
+    )
 
 
 def _metricas_diferencia(importe_excel: Decimal, importe_ref: Decimal) -> tuple[Decimal, float]:
@@ -367,19 +514,118 @@ def _evaluar_margen_flexible_no_cobrado(
     )
 
 
-def _cargar_lotes_desde_periodo(periodo_desde: str) -> list[LoteOracleInfo]:
+def _cargar_lotes_desde_periodo(
+    periodo_desde: str,
+) -> tuple[list[LoteOracleInfo], dict[int, str], dict[int, int]]:
     _, rows = oracle_client.ejecutar_consulta(
         SQL_LOTES_DESDE_PERIODO, {"periodo_desde": periodo_desde}
     )
-    return [
-        LoteOracleInfo(
-            idcobro=int(r[0]),
-            periodo_haber=str(r[1] or "").strip(),
-            fecha_recepcion=str(r[2] or "").strip(),
-        )
-        for r in rows
-        if r[0] is not None and r[1] is not None
-    ]
+    lotes: list[LoteOracleInfo] = []
+    max_cuotas: dict[int, str] = {}
+    cant_registros: dict[int, int] = {}
+    for r in rows:
+        if r[0] is not None and r[1] is not None:
+            cid = int(r[0])
+            lotes.append(
+                LoteOracleInfo(
+                    idcobro=cid,
+                    periodo_haber=str(r[1] or "").strip(),
+                    fecha_recepcion=str(r[2] or "").strip(),
+                )
+            )
+            if r[3]:
+                max_cuotas[cid] = str(r[3]).strip()
+            cant_registros[cid] = int(r[4] or 0)
+    return lotes, max_cuotas, cant_registros
+
+
+def _cargar_lotes_por_periodos_meta(
+    fechas: list[str],
+) -> tuple[list[LoteOracleInfo], dict[int, str], dict[int, int]]:
+    periodos = sorted({f.replace("-", "")[:6] for f in fechas if len(f) >= 7})
+    if not periodos:
+        return [], {}, {}
+    binds = {f"p{i}": per for i, per in enumerate(periodos)}
+    placeholders = ", ".join(f":p{i}" for i in range(len(periodos)))
+    _, rows = oracle_client.ejecutar_consulta(
+        SQL_LOTES_POR_PERIODOS_META.format(placeholders=placeholders),
+        binds,
+    )
+    lotes: list[LoteOracleInfo] = []
+    max_cuotas: dict[int, str] = {}
+    cant_registros: dict[int, int] = {}
+    for r in rows:
+        if r[0] is not None and r[1] is not None:
+            cid = int(r[0])
+            lotes.append(
+                LoteOracleInfo(
+                    idcobro=cid,
+                    periodo_haber=str(r[1] or "").strip(),
+                    fecha_recepcion=str(r[2] or "").strip(),
+                )
+            )
+            if r[3]:
+                max_cuotas[cid] = str(r[3]).strip()
+            cant_registros[cid] = int(r[4] or 0)
+    return lotes, max_cuotas, cant_registros
+
+
+def _cargar_periodos_con_lote() -> set[str]:
+    _, rows = oracle_client.ejecutar_consulta(SQL_PERIODOS_CON_LOTE, {})
+    return {str(r[0]).strip() for r in rows if r[0]}
+
+
+def _cargar_mapa_cuotas_por_prestamos(
+    idprestamos: list[int],
+) -> dict[tuple[int, str], tuple[int, int]]:
+    """Devuelve mapa (idprestamo, periodohaber) -> (idcuota, plazo) para filas COBRADO."""
+    if not idprestamos:
+        return {}
+    mapa: dict[tuple[int, str], tuple[int, int]] = {}
+    for idx in range(0, len(idprestamos), ORACLE_IN_CHUNK_SIZE):
+        chunk = idprestamos[idx : idx + ORACLE_IN_CHUNK_SIZE]
+        binds = {f"pr{i}": pid for i, pid in enumerate(chunk)}
+        placeholders = ", ".join(f":pr{i}" for i in range(len(chunk)))
+        sql = f"""
+        SELECT pc.idprestamo, pc.periodohaber, pc.idcuota, NVL(p.plazo, 0) AS plazo
+        FROM prestaprod.prestamocuotas pc
+        JOIN prestaprod.prestamo p
+          ON p.idprestador = pc.idprestador
+         AND p.idprestamo = pc.idprestamo
+        WHERE pc.idprestador = 68
+          AND pc.idprestamo IN ({placeholders})
+        """.strip()
+        _, rows = oracle_client.ejecutar_consulta(sql, binds)
+        for r in rows:
+            if r[0] is not None and r[1] and r[2] is not None:
+                mapa[(int(r[0]), str(r[1]).strip())] = (int(r[2]), int(r[3] or 0))
+    return mapa
+
+
+def _formatear_numero_cuota(
+    idprestamo: Optional[int],
+    aplicados: list[CobroDetalleOracle],
+    mapa_cuotas: dict[tuple[int, str], tuple[int, int]],
+) -> Optional[str]:
+    if not idprestamo or not mapa_cuotas:
+        return None
+    pares = []
+    plazo = 0
+    for mov in aplicados:
+        if not mov.periodohaber_cuota:
+            continue
+        info = mapa_cuotas.get((idprestamo, mov.periodohaber_cuota))
+        if info:
+            idcuota, pl = info
+            if idcuota not in pares:
+                pares.append(idcuota)
+            if pl > 0:
+                plazo = pl
+    if not pares:
+        return None
+    pares.sort()
+    nums_txt = " + ".join(str(n) for n in pares)
+    return f"{nums_txt} / {plazo}" if plazo > 0 else nums_txt
 
 
 def _cargar_cobros_detalle_en_lotes(
@@ -403,9 +649,31 @@ def evaluar_control_simple_catalinas(
     usar_margen_flexible: bool = False,
     tolerancia_pct: float = 0.05,
     cuotas_oracle: Optional[list[CuotaMvOracle]] = None,
+    max_cuota_por_lote: Optional[dict[int, str]] = None,
+    periodos_con_lote_oracle: Optional[set[str]] = None,
+    cant_registros_por_lote: Optional[dict[int, int]] = None,
+    mapa_cuotas_oracle: Optional[dict[tuple[int, str], tuple[int, int]]] = None,
 ) -> CatalinasControlSimpleResponse:
     """Cruza 1 a 1 cada fila Excel contra cobrodetalle; con margen flexible clasifica aplicables vs atencion."""
     tol_activa = tolerancia_pct if usar_margen_flexible else 0.0
+    cant_reg_lote: dict[int, int] = dict(cant_registros_por_lote or {})
+    mapa_cuotas: dict[tuple[int, str], tuple[int, int]] = dict(mapa_cuotas_oracle or {})
+    if not mapa_cuotas and cuotas_oracle:
+        plazos_por_prestamo: dict[int, int] = defaultdict(int)
+        for c in cuotas_oracle:
+            if c.idcuota > plazos_por_prestamo[c.idprestamo]:
+                plazos_por_prestamo[c.idprestamo] = c.idcuota
+        for c in cuotas_oracle:
+            if c.periodohaber:
+                mapa_cuotas[(c.idprestamo, c.periodohaber)] = (c.idcuota, plazos_por_prestamo[c.idprestamo])
+
+    # Si no llegan metadatos precalculados desde SQL, los inferimos desde los cobros cargados
+    max_cuotas_efectivas: dict[int, str] = dict(max_cuota_por_lote or {})
+    for mov in cobros_oracle:
+        if mov.idprestador == 68 and mov.idestadocobro == 2 and mov.periodohaber_cuota:
+            prev = max_cuotas_efectivas.get(mov.idcobro)
+            if prev is None or mov.periodohaber_cuota > prev:
+                max_cuotas_efectivas[mov.idcobro] = mov.periodohaber_cuota
 
     lotes_por_periodo: dict[str, list[LoteOracleInfo]] = defaultdict(list)
     lotes_ordenados: list[LoteOracleInfo] = []
@@ -413,9 +681,37 @@ def evaluar_control_simple_catalinas(
         if lote.periodo_haber:
             lotes_por_periodo[lote.periodo_haber].append(lote)
             lotes_ordenados.append(lote)
-    for lista in lotes_por_periodo.values():
-        lista.sort(key=lambda item: item.idcobro)
+
+    periodos_con_lote: set[str] = set(periodos_con_lote_oracle or set()) | set(lotes_por_periodo.keys())
+
+    # Regla 3: dentro de cada periodo, prioriza lotes propios (max_cuota >= periodo_haber) antes que desfasados
+    for per_lote, lista in lotes_por_periodo.items():
+        lista.sort(
+            key=lambda item: (
+                0 if (max_cuotas_efectivas.get(item.idcobro) is None or max_cuotas_efectivas[item.idcobro] >= per_lote) else 1,
+                item.idcobro,
+            )
+        )
     lotes_ordenados.sort(key=lambda item: (item.periodo_haber, item.idcobro))
+
+    def _lotes_validos_para_mes(periodo_obj: str, periodo_excel: str) -> list[LoteOracleInfo]:
+        candidatos = lotes_por_periodo.get(periodo_obj, [])
+        if not candidatos:
+            return []
+        tiene_lote_propio_del_mes = any(
+            max_cuotas_efectivas.get(l.idcobro) is None
+            or max_cuotas_efectivas[l.idcobro] >= periodo_obj
+            for l in candidatos
+        )
+        if not tiene_lote_propio_del_mes:
+            return candidatos
+        return [
+            lote
+            for lote in candidatos
+            if not _es_lote_de_mes_anterior_huerfano(
+                lote, periodo_excel, max_cuotas_efectivas, periodos_con_lote
+            )
+        ]
 
     pool_aplicados: dict[tuple[int, str], list[CobroDetalleOracle]] = defaultdict(list)
     pool_err_68: dict[tuple[int, str], list[CobroDetalleOracle]] = defaultdict(list)
@@ -444,8 +740,9 @@ def evaluar_control_simple_catalinas(
         if fila.fecha in fechas_vistas:
             continue
         fechas_vistas.add(fila.fecha)
-        periodo_obj = periodo_oracle_override or fila.fecha.replace("-", "")[:6]
-        lotes_mes = lotes_por_periodo.get(periodo_obj, [])
+        periodo_excel = fila.fecha.replace("-", "")[:6]
+        periodo_obj = periodo_oracle_override or periodo_excel
+        lotes_mes = _lotes_validos_para_mes(periodo_obj, periodo_excel)
         if not lotes_mes:
             if periodo_obj not in periodos_sin_lote:
                 periodos_sin_lote.append(periodo_obj)
@@ -472,10 +769,14 @@ def evaluar_control_simple_catalinas(
             if resultados_parciales[idx] is not None:
                 continue
             importe_dec = _dec(fila.importe)
-            periodo_obj = periodo_oracle_override or fila.fecha.replace("-", "")[:6]
-            for lote in lotes_por_periodo.get(periodo_obj, []):
-                aplicados = _consumir_aplicado(
-                    pool_aplicados[(lote.idcobro, fila.dni)], importe_dec, tolerancia_pct=tol_pasada
+            periodo_excel = fila.fecha.replace("-", "")[:6]
+            periodo_obj = periodo_oracle_override or periodo_excel
+            for lote in _lotes_validos_para_mes(periodo_obj, periodo_excel):
+                aplicados = _consumir_aplicado_mismo_periodo(
+                    pool_aplicados[(lote.idcobro, fila.dni)],
+                    importe_dec,
+                    periodo_excel,
+                    tolerancia_pct=tol_pasada,
                 )
                 if aplicados:
                     primero = aplicados[0]
@@ -501,6 +802,7 @@ def evaluar_control_simple_catalinas(
                         fecha_recepcion_lote=lote.fecha_recepcion or None,
                         idprestamo=primero.idprestamo,
                         cuota_periodo=" + ".join(periodos_cuota) if periodos_cuota else None,
+                        numero_cuota=_formatear_numero_cuota(primero.idprestamo, aplicados, mapa_cuotas),
                         detalle_oracle=det,
                     )
                     break
@@ -516,11 +818,19 @@ def evaluar_control_simple_catalinas(
                 if resultados_parciales[idx] is not None:
                     continue
                 importe_dec = _dec(fila.importe)
-                periodo_obj = periodo_oracle_override or fila.fecha.replace("-", "")[:6]
-                lotes_mes = lotes_por_periodo.get(periodo_obj, [])
+                periodo_excel = fila.fecha.replace("-", "")[:6]
+                periodo_obj = periodo_oracle_override or periodo_excel
+                lotes_mes = _lotes_validos_para_mes(periodo_obj, periodo_excel)
                 lotes_post = [l for l in lotes_ordenados if l.periodo_haber > periodo_obj]
                 aplicados_post, lote_post = _buscar_aplicado_en_posteriores(
-                    lotes_post, fila.dni, importe_dec, periodo_obj, pool_aplicados, tolerancia_pct=tol_pasada
+                    lotes_post,
+                    fila.dni,
+                    importe_dec,
+                    periodo_excel,
+                    pool_aplicados,
+                    cant_reg_lote,
+                    mes_excel_sin_lote=not bool(lotes_mes),
+                    tolerancia_pct=tol_pasada,
                 )
                 if aplicados_post and lote_post is not None:
                     mov_err_orig, _ = _buscar_error_en_lotes(
@@ -560,6 +870,7 @@ def evaluar_control_simple_catalinas(
                         fecha_recepcion_lote=lote_post.fecha_recepcion or None,
                         idprestamo=primero.idprestamo,
                         cuota_periodo=" + ".join(periodos_cuota) if periodos_cuota else None,
+                        numero_cuota=_formatear_numero_cuota(primero.idprestamo, aplicados_post, mapa_cuotas),
                         detalle_oracle=det,
                     )
 
@@ -568,8 +879,9 @@ def evaluar_control_simple_catalinas(
         if resultados_parciales[idx] is not None:
             continue
         importe_dec = _dec(fila.importe)
-        periodo_obj = periodo_oracle_override or fila.fecha.replace("-", "")[:6]
-        lotes_mes = lotes_por_periodo.get(periodo_obj, [])
+        periodo_excel = fila.fecha.replace("-", "")[:6]
+        periodo_obj = periodo_oracle_override or periodo_excel
+        lotes_mes = _lotes_validos_para_mes(periodo_obj, periodo_excel)
         mov_err, lote_err = _buscar_error_en_lotes(
             lotes_mes, fila.dni, importe_dec, pool_err_68, pool_err_m1
         )
@@ -697,6 +1009,7 @@ class CatalinasControlSimpleService:
     ) -> CatalinasControlSimpleResponse:
         try:
             dnis = sorted({fila.dni for fila in req.filas})
+            periodos_con_lote = _cargar_periodos_con_lote()
             if req.haber_estricto:
                 if req.periodo_oracle_override:
                     fechas_busqueda = [
@@ -704,16 +1017,28 @@ class CatalinasControlSimpleService:
                     ]
                 else:
                     fechas_busqueda = sorted({fila.fecha for fila in req.filas})
-                lotes_oracle = _cargar_lotes_oracle(fechas_busqueda, 0)
+                lotes_oracle, max_cuotas_lote, cant_registros_lote = _cargar_lotes_por_periodos_meta(
+                    fechas_busqueda
+                )
             else:
                 periodo_min = req.periodo_oracle_override or min(
                     fila.fecha.replace("-", "")[:6] for fila in req.filas
                 )
-                lotes_oracle = _cargar_lotes_desde_periodo(periodo_min)
+                lotes_oracle, max_cuotas_lote, cant_registros_lote = _cargar_lotes_desde_periodo(
+                    periodo_min
+                )
 
             idcobros = sorted({lote.idcobro for lote in lotes_oracle})
             cobros_oracle = _cargar_cobros_detalle_en_lotes(idcobros, dnis)
             cuotas_oracle = _cargar_cuotas_mv_por_dnis(dnis) if req.usar_margen_flexible else None
+            prestamos_aplicados = sorted(
+                {
+                    m.idprestamo
+                    for m in cobros_oracle
+                    if m.idprestador == 68 and m.idestadocobro == 2 and m.idprestamo is not None
+                }
+            )
+            mapa_cuotas = _cargar_mapa_cuotas_por_prestamos(prestamos_aplicados)
 
             return evaluar_control_simple_catalinas(
                 filas_excel=req.filas,
@@ -724,6 +1049,10 @@ class CatalinasControlSimpleService:
                 usar_margen_flexible=req.usar_margen_flexible,
                 tolerancia_pct=req.tolerancia_pct,
                 cuotas_oracle=cuotas_oracle,
+                max_cuota_por_lote=max_cuotas_lote,
+                periodos_con_lote_oracle=periodos_con_lote,
+                cant_registros_por_lote=cant_registros_lote,
+                mapa_cuotas_oracle=mapa_cuotas,
             )
         except RuntimeError as exc:
             raise HTTPException(

@@ -185,6 +185,7 @@ test('exportadores ExcelJS de 02 y 03 arman libros válidos con sus hojas', () =
         fecha_recepcion_lote: '2026-09-30',
         idprestamo: 328748,
         cuota_periodo: '2023-10',
+        numero_cuota: null,
         detalle_oracle: 'Error 68: CUOTA INEXISTENTE',
       },
     ])

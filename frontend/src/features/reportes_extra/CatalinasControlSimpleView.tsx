@@ -424,6 +424,7 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
                     <th>Estado</th>
                     <th>Lote / Haber</th>
                     <th>Préstamo</th>
+                    <th>Cuota</th>
                     <th>Detalle / Error Oracle</th>
                   </tr>
                 </thead>
@@ -473,6 +474,7 @@ export function CatalinasControlSimpleView({ selectorReporte }: CatalinasControl
                           <div className="text-xs text-slate-500">Cuota {f.cuota_periodo}</div>
                         )}
                       </td>
+                      <td>{f.estado === 'COBRADO' && f.numero_cuota ? f.numero_cuota : '-'}</td>
                       <td className="text-xs">{f.detalle_oracle}</td>
                     </tr>
                   ))}

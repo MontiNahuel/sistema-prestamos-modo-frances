@@ -391,6 +391,127 @@ def test_control_simple_04_margen_flexible_clasifica_aplicado_dentro_flexible_y_
     assert f_martinez.idprestamo == 339846
 
 
+def test_control_simple_04_evita_lotes_desfasados_y_cuotas_futuras_sin_romper_mora():
+    """Reglas 1-3: Febrero no toma #369097 (enero) ni #370052 (marzo); Junio si conserva #370620 (mora) y splits."""
+    # Caso A: Febrero 2026 con #369097 (max_cuota=202601, sin lotes propios en 202601), #369504 (202602) y #370052 (202603)
+    lotes_feb = [
+        LoteOracleInfo(idcobro=369097, periodo_haber="202602", fecha_recepcion="2026-03-05"),
+        LoteOracleInfo(idcobro=369504, periodo_haber="202602", fecha_recepcion="2026-03-31"),
+        LoteOracleInfo(idcobro=370052, periodo_haber="202603", fecha_recepcion="2026-07-14"),
+    ]
+    cobros_feb = [
+        CobroDetalleOracle(369097, 12, "20003880", 68, 338549, 2, Decimal("2746.72"), "202601", None),
+        CobroDetalleOracle(369097, 14, "20003880", 68, 338551, 2, Decimal("2746.72"), "202601", None),
+        CobroDetalleOracle(369504, 2906, "20003880", 68, 338549, 2, Decimal("2746.72"), "202602", None),
+        CobroDetalleOracle(369504, 2808, "20003880", -1, None, 3, Decimal("2746.78"), "202602", "PRESTAMO INEXISTENTE"),
+        CobroDetalleOracle(370052, 25, "20003880", 68, 338551, 2, Decimal("2746.72"), "202603", None),
+    ]
+    cuotas_torres = [
+        CuotaMvOracle("20003880", "TORRES MYRIAM", 338551, "ACT PRE-LIQUIDADO", Decimal("2746.72"), 16, "202602", Decimal("2746.72")),
+    ]
+    filas_feb = [
+        _fila("20003880", 2746.72, fecha="2026-02-27", fila_excel=88),
+        _fila("20003880", 2746.78, fecha="2026-02-27", fila_excel=90),
+    ]
+    res_feb = evaluar_control_simple_catalinas(
+        filas_feb,
+        lotes_feb,
+        cobros_feb,
+        haber_estricto=False,
+        usar_margen_flexible=True,
+        tolerancia_pct=0.05,
+        cuotas_oracle=cuotas_torres,
+        periodos_con_lote_oracle={"202602", "202603"},
+    )
+    assert [l.idcobro for l in res_feb.lotes_detectados] == [369504]
+    assert res_feb.filas[0].estado == "COBRADO"
+    assert res_feb.filas[0].idcobro == 369504
+    assert res_feb.filas[0].cuota_periodo == "2026-02"
+    # Fila #90 no debe robar #369097 (2026-01) ni #370052 (2026-03) -> No cobrado (Dentro del flexible)
+    assert res_feb.filas[1].estado == "NO_COBRADO"
+    assert res_feb.filas[1].subestado_flexible == "DENTRO_FLEXIBLE"
+    assert res_feb.filas[1].idprestamo == 338551
+    assert res_feb.filas[1].cuota_periodo == "2026-02"
+
+    # Caso B: Junio 2026 conserva #370620 (mora 202605, porque 202605 SI tiene lotes) y rechaza #370725 (cuota futura 2026-07)
+    lotes_jun = [
+        LoteOracleInfo(idcobro=370620, periodo_haber="202606", fecha_recepcion="2026-07-31"),
+        LoteOracleInfo(idcobro=370725, periodo_haber="202607", fecha_recepcion="2026-08-31"),
+    ]
+    cobros_jun = [
+        CobroDetalleOracle(370620, 1, "11111111", 68, 330001, 2, Decimal("5000.00"), "202605", None),
+        CobroDetalleOracle(370725, 2, "22222222", 68, 330002, 2, Decimal("8000.00"), "202607", None),
+    ]
+    filas_jun = [
+        _fila("11111111", 5000.00, fecha="2026-06-30", fila_excel=1),
+        _fila("22222222", 8000.00, fecha="2026-06-30", fila_excel=2),
+    ]
+    res_jun = evaluar_control_simple_catalinas(
+        filas_jun,
+        lotes_jun,
+        cobros_jun,
+        haber_estricto=False,
+        periodos_con_lote_oracle={"202605", "202606", "202607"},
+    )
+    assert res_jun.filas[0].estado == "COBRADO"
+    assert res_jun.filas[0].idcobro == 370620
+    assert res_jun.filas[1].estado == "NO_COBRADO"
+
+    # Caso C: Split Murgia (2025-09 + 2025-10 en haber 2025-10) sigue entrando para Sep 2025 porque MIN(cuota)=2025-09 <= 2025-09
+    lotes_sep = [
+        LoteOracleInfo(idcobro=368041, periodo_haber="202509", fecha_recepcion="2025-10-07"),
+        LoteOracleInfo(idcobro=368191, periodo_haber="202510", fecha_recepcion="2025-11-07"),
+    ]
+    cobros_sep = [
+        CobroDetalleOracle(368191, 1, "20397430", 68, 339921, 2, Decimal("50000.00"), "202509", None),
+        CobroDetalleOracle(368191, 2, "20397430", 68, 339921, 2, Decimal("48981.40"), "202510", None),
+    ]
+    res_sep = evaluar_control_simple_catalinas(
+        [_fila("20397430", 98981.40, fecha="2025-09-30", fila_excel=111)],
+        lotes_sep,
+        cobros_sep,
+        haber_estricto=False,
+        periodos_con_lote_oracle={"202509", "202510"},
+    )
+    assert res_sep.filas[0].estado == "COBRADO"
+    assert res_sep.filas[0].cobrado_en_otro_periodo is True
+    assert res_sep.filas[0].cuota_periodo == "2025-09 + 2025-10"
+
+    # Caso D: En el mismo periodo_haber (202510), prioriza cuota 2025-10 sobre 2025-09 cuando ambas existen en #368191
+    cobros_oct = [
+        CobroDetalleOracle(368191, 1, "20003880", 68, 338551, 2, Decimal("2746.72"), "202509", None),
+        CobroDetalleOracle(368191, 2, "20003880", 68, 338551, 2, Decimal("2746.72"), "202510", None),
+    ]
+    res_oct = evaluar_control_simple_catalinas(
+        [_fila("20003880", 2746.72, fecha="2025-10-31", fila_excel=180)],
+        [LoteOracleInfo(idcobro=368191, periodo_haber="202510", fecha_recepcion="2025-11-07")],
+        cobros_oct,
+        mapa_cuotas_oracle={(338551, "202509"): (11, 18), (338551, "202510"): (12, 18)},
+    )
+    assert res_oct.filas[0].estado == "COBRADO"
+    assert res_oct.filas[0].cuota_periodo == "2025-10"
+    assert res_oct.filas[0].numero_cuota == "12 / 18"
+
+    # Caso E: Mora vieja (2025-04) en lote masivo 5 meses despues (2026-09) NO tapa un Error 68 de 2026-04
+    lotes_mora = [
+        LoteOracleInfo(idcobro=370057, periodo_haber="202604", fecha_recepcion="2026-07-15"),
+        LoteOracleInfo(idcobro=371139, periodo_haber="202609", fecha_recepcion="2026-10-29"),
+    ]
+    cobros_mora = [
+        CobroDetalleOracle(370057, 1, "23253148", 68, 339081, 3, Decimal("42341.19"), "202604", "CUOTA INEXISTENTE"),
+        CobroDetalleOracle(371139, 1, "23253148", 68, 339081, 2, Decimal("42341.19"), "202504", None),
+    ]
+    res_mora = evaluar_control_simple_catalinas(
+        [_fila("23253148", 42341.19, fecha="2026-04-30", fila_excel=19)],
+        lotes_mora,
+        cobros_mora,
+        haber_estricto=False,
+        cant_registros_por_lote={370057: 3297, 371139: 2880},
+    )
+    assert res_mora.filas[0].estado == "NO_COBRADO"
+    assert "CUOTA INEXISTENTE" in res_mora.filas[0].detalle_oracle
+
+
 def test_auditoria_lotes_05_detecta_mes_faltante_desfase_demora_y_cancelacion():
     """Valida Reporte 05: clasificacion de lotes, mes 202601 faltante y alertas operativas."""
     filas_raw = [
