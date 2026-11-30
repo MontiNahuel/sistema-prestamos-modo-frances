@@ -16,7 +16,8 @@ const fechaLocal = (iso: string) => iso.split('-').reverse().join('/');
 interface Tipo { id: number; nombre: string; activo: boolean }
 interface Paquete { id: string; nombre: string; tipo_ids: number[]; paquete_ids: string[]; fecha_alta_desde?: string | null }
 interface Configuracion { version: number; paquetes: Paquete[]; paquetes_con_fecha_alta?: string[] }
-interface Resumen { personas: number; tipos: number; esperado_centavos: number; no_activos?: number }
+interface MotivoRespuesta { id: string; nombre: string; excluir_por_defecto: boolean }
+interface Resumen { personas: number; tipos: number; esperado_centavos: number; no_activos?: number; descartados_ultima_respuesta?: number }
 interface ResumenPaquete extends Resumen {
   nombre: string;
   fechas_alta_desde?: string[];
@@ -25,6 +26,8 @@ interface ResumenPaquete extends Resumen {
 }
 interface Proyeccion extends Resumen {
   valor_centavos: number;
+  filtra_ultima_respuesta?: boolean;
+  motivos_aplicados?: string[];
   paquetes: ResumenPaquete[];
   detalle: (Tipo & Omit<Resumen, 'tipos'> & { fecha_alta_desde?: string | null })[];
 }
@@ -40,6 +43,7 @@ const columnas: Columna[] = [
   { key: 'esperado_centavos', titulo: 'Cobranza esperada', tipo: 'dinero' },
 ];
 const columnaAlta = { key: 'filtro_alta', titulo: 'Fecha mínima de alta' };
+const columnaRespuesta: Columna = { key: 'descartados_ultima_respuesta', titulo: 'Descartados por respuesta bancaria', tipo: 'numero' };
 
 function describirFiltroAlta(paquete: ResumenPaquete): string {
   if (paquete.omite_fecha_alta) return 'Filtro desactivado';
@@ -60,6 +64,9 @@ export function ProyeccionCuotaSocialPanel() {
   const [tipos, setTipos] = useState<Tipo[]>([]);
   const [seleccion, setSeleccion] = useState<string[]>([]);
   const [fechasOmitidas, setFechasOmitidas] = useState<string[]>([]);
+  const [excluirUltimaRespuesta, setExcluirUltimaRespuesta] = useState(false);
+  const [catalogoMotivos, setCatalogoMotivos] = useState<MotivoRespuesta[]>([]);
+  const [motivosExclusion, setMotivosExclusion] = useState<string[] | null>(null);
   const [filtroPaquetes, setFiltroPaquetes] = useState('');
   const [borrador, setBorrador] = useState<Paquete | null>(null);
   const [filtroTipos, setFiltroTipos] = useState('');
@@ -82,10 +89,20 @@ export function ProyeccionCuotaSocialPanel() {
     Promise.all([
       apiClient<Configuracion>(`${URL}/paquetes`, { signal: control.signal, cache: 'no-store' }),
       apiClient<Tipo[]>(`${URL}/tipos`, { signal: control.signal, cache: 'no-store' }),
-    ]).then(([guardados, catalogo]) => {
+      apiClient<MotivoRespuesta[]>(`${URL}/motivos-respuesta`, { signal: control.signal, cache: 'no-store' }).catch(err => {
+        if (err instanceof ApiError && err.status === 404) return [];
+        throw err;
+      }),
+    ]).then(([guardados, catalogo, motivos]) => {
       if (control.signal.aborted) return;
       setConfig(guardados);
       setTipos(catalogo);
+      setCatalogoMotivos(motivos);
+      if (motivos.length) {
+        setMotivosExclusion(previos => previos === null
+          ? motivos.filter(m => m.excluir_por_defecto).map(m => m.id)
+          : previos.filter(id => motivos.some(m => m.id === id)));
+      }
       setSeleccion(previa => previa.filter(id => guardados.paquetes.some(p => p.id === id)));
     }).catch(err => {
       if (!control.signal.aborted) setError(mensaje(err, 'No se pudo cargar el reporte.'));
@@ -94,6 +111,7 @@ export function ProyeccionCuotaSocialPanel() {
   }, [intento]);
 
   const paquetes = config?.paquetes ?? [];
+  const motivosElegidos = motivosExclusion ?? [];
   const paquetesVisibles = paquetes.filter(p => coincide(p.nombre, filtroPaquetes));
   const tiposConGuardados = [...tipos, ...(borrador?.tipo_ids ?? [])
     .filter(id => !tipos.some(t => t.id === id))
@@ -159,6 +177,8 @@ export function ProyeccionCuotaSocialPanel() {
           version: config.version,
           paquete_ids: seleccion,
           omitir_fecha_alta_paquete_ids: fechasOmitidas.filter(id => seleccion.includes(id) && config.paquetes_con_fecha_alta?.includes(id)),
+          excluir_por_ultima_respuesta: excluirUltimaRespuesta,
+          motivos_exclusion: motivosElegidos,
         }),
       });
       setResultado({ datos, fecha: new Date().toISOString() });
@@ -175,15 +195,18 @@ export function ProyeccionCuotaSocialPanel() {
     setOcupado('exportando');
     setError('');
     const { datos, fecha } = resultado;
+    const columnasExcel = [...columnas, columnaAlta, ...(datos.filtra_ultima_respuesta ? [columnaRespuesta] : [])];
     const reporte: Reporte = {
-      titulo: 'Proyección de cuotas sociales', columnas: [...columnas, columnaAlta],
-      filas: datos.detalle.map(({ nombre, personas, esperado_centavos, no_activos, fecha_alta_desde }) => ({
+      titulo: 'Proyección de cuotas sociales', columnas: columnasExcel,
+      filas: datos.detalle.map(({ nombre, personas, esperado_centavos, no_activos, fecha_alta_desde, descartados_ultima_respuesta }) => ({
         nombre, personas, esperado_centavos, no_activos: no_activos ?? null,
         filtro_alta: fecha_alta_desde ? fechaLocal(fecha_alta_desde) : 'Sin fecha mínima',
+        descartados_ultima_respuesta: descartados_ultima_respuesta ?? null,
       })),
       resumen: [
         { titulo: 'Personas únicas', valor: datos.personas },
         ...(datos.no_activos === undefined ? [] : [{ titulo: 'No activos descartados', valor: datos.no_activos }]),
+        ...(datos.filtra_ultima_respuesta ? [{ titulo: columnaRespuesta.titulo, valor: datos.descartados_ultima_respuesta ?? 0 }] : []),
         { titulo: 'Cuota por persona', valor: datos.valor_centavos, dinero: true },
         { titulo: 'Cobranza esperada', valor: datos.esperado_centavos, dinero: true },
       ],
@@ -191,14 +214,19 @@ export function ProyeccionCuotaSocialPanel() {
         'Personas activas de los tipos seleccionados con plan vigente de cuota social en CoopYa SQL.',
         'No activos descartados son las personas con plan vigente excluidas por su estado en CoopYa.',
         'Los subtotales de paquetes se pueden superponer. El total general cuenta a cada persona una vez.',
+        ...(datos.filtra_ultima_respuesta ? [
+          'Se consultan los resultados de cuota social de CoopYa y la MV de Oracle con identidad verificada.',
+          `Motivos de exclusión aplicados · ${datos.motivos_aplicados?.join(', ') ?? 'predeterminados'}.`,
+        ] : []),
       ],
       advertencias: [],
       anexos: [{
         titulo: 'Por paquete',
-        columnas: [{ key: 'nombre', titulo: 'Paquete' }, { key: 'tipos', titulo: 'Tipos', tipo: 'numero' }, ...columnas.slice(1), columnaAlta],
+        columnas: [{ key: 'nombre', titulo: 'Paquete' }, { key: 'tipos', titulo: 'Tipos', tipo: 'numero' }, ...columnasExcel.slice(1)],
         filas: datos.paquetes.map(p => ({
           nombre: p.nombre, tipos: p.tipos, personas: p.personas, esperado_centavos: p.esperado_centavos,
           no_activos: p.no_activos ?? null, filtro_alta: describirFiltroAlta(p),
+          descartados_ultima_respuesta: p.descartados_ultima_respuesta ?? null,
         })),
       }],
     };
@@ -248,8 +276,33 @@ export function ProyeccionCuotaSocialPanel() {
           </li>)}
           {!paquetesVisibles.length && <li className="px-3 py-2 text-sm">No hay paquetes para esa búsqueda.</li>}
         </ul>
+        {catalogoMotivos.length > 0 && <label className="flex cursor-pointer items-start gap-2 text-sm font-semibold">
+          <input className="mt-0.5 shrink-0 accent-blue-600" type="checkbox" checked={excluirUltimaRespuesta} disabled={!!ocupado}
+            aria-describedby="proyeccion-ayuda-respuesta" onChange={e => {
+              setExcluirUltimaRespuesta(e.target.checked);
+              setResultado(null);
+              setError('');
+            }} />
+          Excluir por última respuesta bancaria
+        </label>}
+        {catalogoMotivos.length > 0 && <p id="proyeccion-ayuda-respuesta">Cruza la última respuesta disponible de CoopYa y Oracle según los motivos que marques.</p>}
+        {catalogoMotivos.length > 0 && excluirUltimaRespuesta && <details className="max-w-lg rounded-lg border border-slate-200">
+          <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Motivos de exclusión · {numero(motivosElegidos.length)} seleccionados</summary>
+          <div className="max-h-64 overflow-auto border-t border-slate-200 px-3 py-1">
+            {catalogoMotivos.map(m => <label key={m.id} className="flex cursor-pointer items-center gap-2 py-2 text-sm">
+              <input type="checkbox" className="shrink-0 accent-blue-600" checked={motivosElegidos.includes(m.id)} disabled={!!ocupado}
+                onChange={() => {
+                  setMotivosExclusion(previos => alternar(previos ?? [], m.id));
+                  setResultado(null);
+                  setError('');
+                }} />
+              {m.nombre}
+            </label>)}
+          </div>
+        </details>}
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className="reportes-primario" disabled={!seleccion.length || !!ocupado} onClick={() => void calcular()}>{ocupado === 'calculando' ? 'Calculando…' : 'Calcular proyección'}</button>
+          {ocupado === 'calculando' && excluirUltimaRespuesta && motivosElegidos.length > 0 && <span className="text-sm text-slate-600" role="status">Consultando CoopYa y Oracle…</span>}
           <span className="text-sm text-slate-600" role="status">{numero(seleccion.length)} seleccionados</span>
           {!!seleccion.length && <button type="button" className={accionSecundaria} disabled={!!ocupado} onClick={() => cambiarSeleccion([])}>Limpiar selección</button>}
         </div>
@@ -308,6 +361,8 @@ export function ProyeccionCuotaSocialPanel() {
           <p>{numero(resultado.datos.personas)} personas únicas × {formatMoney(resultado.datos.valor_centavos)} · {numero(resultado.datos.tipos)} tipos</p>
           {muestraFechaAlta && resultado.datos.paquetes.length === 1 && <p>Fecha mínima de alta · {describirFiltroAlta(resultado.datos.paquetes[0])}</p>}
           <div className="mt-2"><NoActivos cantidad={resultado.datos.no_activos} /></div>
+          {resultado.datos.filtra_ultima_respuesta && <p>{columnaRespuesta.titulo} · <strong>{numero(resultado.datos.descartados_ultima_respuesta ?? 0)}</strong></p>}
+          {!!resultado.datos.motivos_aplicados?.length && <p>Motivos aplicados · {resultado.datos.motivos_aplicados.join(', ')}</p>}
         </div>
         <button type="button" className="reportes-excel" disabled={!!ocupado} onClick={() => void exportar()}>{ocupado === 'exportando' ? 'Preparando Excel…' : 'Descargar Excel (.xlsx)'}</button>
       </div>
@@ -315,11 +370,12 @@ export function ProyeccionCuotaSocialPanel() {
         <p className="px-5 pb-3">Los paquetes pueden compartir tipos. Cada persona se cuenta una vez en el total general.</p>
         <div className="reportes-tabla" tabIndex={0} aria-label="Subtotales por paquete">
           <table>
-            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">No activos</th><th scope="col">Cobranza esperada</th>{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}</tr></thead>
+            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">No activos</th><th scope="col">Cobranza esperada</th>{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
             <tbody>{resultado.datos.paquetes.map(p => <tr key={p.nombre}>
               <td>{p.nombre}</td><td>{numero(p.tipos)}</td><td>{numero(p.personas)}</td>
               <td><NoActivos cantidad={p.no_activos} /></td><td>{formatMoney(p.esperado_centavos)}</td>
               {muestraFechaAlta && <td>{describirFiltroAlta(p)}</td>}
+              {resultado.datos.filtra_ultima_respuesta && <td>{numero(p.descartados_ultima_respuesta ?? 0)}</td>}
             </tr>)}</tbody>
           </table>
         </div>
@@ -328,11 +384,12 @@ export function ProyeccionCuotaSocialPanel() {
         <summary className="cursor-pointer px-5 py-3 font-semibold">Ver desglose por tipo de préstamo</summary>
         <div className="reportes-tabla" tabIndex={0} aria-label="Desglose por tipo de préstamo">
           <table>
-            <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}</tr></thead>
+            <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}{muestraFechaAlta && <th scope="col">Fecha mínima de alta</th>}{resultado.datos.filtra_ultima_respuesta && <th scope="col">{columnaRespuesta.titulo}</th>}</tr></thead>
             <tbody>{resultado.datos.detalle.map(t => <tr key={t.id}>
               <td>{t.nombre}</td><td>{numero(t.personas)}</td><td>{t.no_activos === undefined ? '—' : numero(t.no_activos)}</td>
               <td>{formatMoney(t.esperado_centavos)}</td>
               {muestraFechaAlta && <td>{t.fecha_alta_desde ? fechaLocal(t.fecha_alta_desde) : 'Sin fecha mínima'}</td>}
+              {resultado.datos.filtra_ultima_respuesta && <td>{numero(t.descartados_ultima_respuesta ?? 0)}</td>}
             </tr>)}</tbody>
           </table>
         </div>

@@ -16,6 +16,7 @@ from app.core.database import get_db
 from app.features.auth.controller import obtener_perfil_verificado
 from app.features.auth.schemas import UserProfileResponse
 from app.features.cuotas_sociales.proyeccion_model import ConfigProyeccionCuotaSocial
+from app.features.cuotas_sociales.proyeccion_respuestas import MOTIVOS_PREDETERMINADOS, MOTIVOS_RESPUESTA, padron_con_respuestas
 from app.features.cuotas_sociales.schemas import DEFAULT_CUOTA_SOCIAL_CENTAVOS
 from app.integrations.coopya_db_client import coopya_db_client
 
@@ -48,6 +49,8 @@ class Seleccion(BaseModel):
     version: int = Field(ge=0)
     paquete_ids: list[UUID] = Field(min_length=1)
     omitir_fecha_alta_paquete_ids: list[UUID] = Field(default_factory=list)
+    excluir_por_ultima_respuesta: bool = False
+    motivos_exclusion: set[str] | None = None
 
 
 TiposPorFecha = dict[int, date | None]
@@ -133,6 +136,12 @@ def listar_tipos(perfil: Perfil):
     return _tipos_coopya()
 
 
+@router.get('/motivos-respuesta')
+def listar_motivos_respuesta(perfil: Perfil):
+    return [{'id': id_motivo, 'nombre': motivo.nombre, 'excluir_por_defecto': motivo.excluir_por_defecto}
+            for id_motivo, motivo in MOTIVOS_RESPUESTA.items()]
+
+
 @router.get('/paquetes', response_model=Configuracion)
 def listar_paquetes(perfil: Perfil, db: Db):
     config = db.get(ConfigProyeccionCuotaSocial, perfil.id)
@@ -178,37 +187,55 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
         raise HTTPException(422, 'Elegí los paquetes antes de cambiar su filtro de alta.')
     por_paquete = {p.id: dict.fromkeys(paquetes[p.id]) if p.id in omitidos else paquetes[p.id] for p in elegidos}
     tipos_elegidos = _unir_tipos(*por_paquete.values())
+    motivos = set()
+    if req.excluir_por_ultima_respuesta:
+        motivos = set(MOTIVOS_PREDETERMINADOS) if req.motivos_exclusion is None else req.motivos_exclusion
+        if motivos - MOTIVOS_RESPUESTA.keys():
+            raise HTTPException(422, 'Algún motivo de exclusión ya no está disponible. Recargá el reporte.')
     por_fecha = any(fecha is not None for tipos in por_paquete.values() for fecha in tipos.values())
     catalogo = {}
     padron = defaultdict(list)
-    for fila in _tipos_coopya(contar=True, por_fecha=por_fecha):
-        id_tipo = fila['id']
-        catalogo[id_tipo] = {k: fila[k] for k in ('id', 'nombre', 'activo')}
-        if id_tipo in tipos_elegidos:
-            padron[id_tipo].append((fila.get('fecha_alta'), fila['personas'], fila['no_activos']))
+    if motivos:
+        catalogo = {t['id']: t for t in _tipos_coopya()}
+        try:
+            padron.update(padron_con_respuestas(set(tipos_elegidos), motivos))
+        except Exception as exc:
+            logger.exception('No se pudieron cruzar las respuestas bancarias para la proyección')
+            raise HTTPException(503, 'No se pudo cruzar la última respuesta de CoopYa con Oracle. Reintentá o desactivá ese filtro.') from exc
+    else:
+        for fila in _tipos_coopya(contar=True, por_fecha=por_fecha):
+            id_tipo = fila['id']
+            catalogo[id_tipo] = {k: fila[k] for k in ('id', 'nombre', 'activo')}
+            if id_tipo in tipos_elegidos:
+                padron[id_tipo].append((fila.get('fecha_alta'), fila['personas'], fila['no_activos'], 0))
     if not tipos_elegidos.keys() <= catalogo.keys():
         raise HTTPException(422, 'Algunos tipos guardados ya no figuran en CoopYa. Revisá el contenido de los paquetes.')
     valor = DEFAULT_CUOTA_SOCIAL_CENTAVOS
 
     @cache
-    def contar(tipo: int, desde: date | None) -> tuple[int, int]:
-        personas = no_activos = 0
-        for fecha, activos, inactivos in padron[tipo]:
+    def contar(tipo: int, desde: date | None) -> tuple[int, int, int]:
+        personas = no_activos = descartes = 0
+        for fecha, activos, inactivos, descartados in padron[tipo]:
             if desde is None or (fecha is not None and fecha >= desde):
                 personas += activos
                 no_activos += inactivos
-        return personas, no_activos
+                descartes += descartados
+        return personas, no_activos, descartes
 
     def resumen(tipos: TiposPorFecha) -> dict[str, int]:
-        personas = no_activos = 0
+        personas = no_activos = descartes = 0
         for tipo, fecha in tipos.items():
-            activos, inactivos = contar(tipo, fecha)
+            activos, inactivos, descartados = contar(tipo, fecha)
             personas += activos
             no_activos += inactivos
-        return dict(tipos=len(tipos), personas=personas, no_activos=no_activos, esperado_centavos=personas * valor)
+            descartes += descartados
+        return dict(tipos=len(tipos), personas=personas, no_activos=no_activos,
+                    descartados_ultima_respuesta=descartes, esperado_centavos=personas * valor)
 
     return {
         'valor_centavos': valor,
+        'filtra_ultima_respuesta': bool(motivos),
+        'motivos_aplicados': [motivo.nombre for id_motivo, motivo in MOTIVOS_RESPUESTA.items() if id_motivo in motivos],
         **resumen(tipos_elegidos),
         'paquetes': [{
             'nombre': p.nombre,

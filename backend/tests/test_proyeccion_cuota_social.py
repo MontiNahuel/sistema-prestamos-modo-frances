@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from uuid import uuid4
 
 import pytest
@@ -13,6 +13,7 @@ from app.features.auth.controller import obtener_perfil_verificado
 from app.features.auth.schemas import UserProfileResponse
 from app.features.cuotas_sociales import proyeccion
 from app.features.cuotas_sociales.proyeccion_model import ConfigProyeccionCuotaSocial
+from app.features.cuotas_sociales.proyeccion_respuestas import MOTIVOS_PREDETERMINADOS, _cruzar_respuestas, _descarta
 
 URL = '/api/v1/reportes/proyeccion-cuota-social'
 
@@ -138,3 +139,65 @@ def test_fecha_de_alta_inclusiva_por_paquete_y_omision_sin_cambiar_guardado(app)
     solapados = http.post(URL + '/calcular', json={**seleccion, 'paquete_ids': [base['id'], sin_fecha['id']]}).json()
     assert solapados['personas'] == 10
     assert solapados['detalle'][0]['fecha_alta_desde'] is None
+
+
+def test_cruce_por_identidad_y_ultima_respuesta_definitiva():
+    personas = {
+        id_persona: (2, 1, f'0012.345.67{id_persona}', '2026-06-01')
+        for id_persona in range(1, 7)
+    }
+    envio = datetime(2026, 11, 20)
+    oracle = [
+        (1, 12345671, 'D.N.I.', envio, 'ERROR', 'CUENTA BLOQUEADA'),
+        (2, 12345672, 'D.N.I.', envio, 'PENDIENTE', 'REVERSADO'),
+        (3, 99999999, 'D.N.I.', envio, 'ERROR', 'CUENTA CERRADA'),
+        (4, 12345674, 'D.N.I.', envio, 'ERROR', 'CUENTA CERRADA'),
+        (4, 12345674, 'D.N.I.', envio, 'COBRADO', None),
+        (5, 12345675, 'D.N.I.', envio, 'FALTA DE FONDOS', 'FALTA DE FONDOS'),
+    ]
+    coopya = [
+        (2, '2026-11-23', 'BANCO', 'OK', 'COBRADO', None, None),
+        (5, '2026-11-19', 'BANCO', 'R02', 'RECHAZADO', None, None),
+        (6, '2026-11-25', 'REVERSION', None, 'PENDIENTE', None, None),
+    ]
+    assert _cruzar_respuestas(personas, oracle, coopya, set(MOTIVOS_PREDETERMINADOS)) == {2: [date(2026, 6, 1)] * 2}
+    assert _cruzar_respuestas(personas, oracle, coopya, {'cuenta_bloqueada'}) == {2: [date(2026, 6, 1)]}
+    assert _cruzar_respuestas(personas, oracle, coopya, {'cuenta_cerrada'}) == {}
+    assert _descarta({'cuenta_cerrada'}, 'R02', 'Cuenta cerrada o suspendida')
+    assert _descarta({'falta_fondos'}, 'MONTO SUP. AL DISPONIBLE')
+    assert _descarta({'falta_fondos'}, 'R10')
+    assert not _descarta(MOTIVOS_PREDETERMINADOS, 'Rechazo de reversión del originante', 'R10', 'Falta de fondos')
+
+
+def test_filtro_bancario_opcional_respeta_alta_y_no_duplica_descartes(app, monkeypatch):
+    def padron(tipos, motivos):
+        assert tipos == {2, 3}
+        if motivos == {'cuenta_bloqueada'}:
+            return {2: [(date(2026, 6, 1), 6, 1, 1)], 3: [(date(2026, 6, 1), 4, 2, 0)]}
+        assert motivos == MOTIVOS_PREDETERMINADOS
+        return {2: [(date(2026, 5, 31), 4, 3, 1), (date(2026, 6, 1), 5, 0, 2)],
+                3: [(date(2026, 6, 1), 3, 2, 1)]}
+
+    monkeypatch.setattr(proyeccion, 'padron_con_respuestas', padron)
+    http = iniciar(app, 7)
+    a = paquete('A', [2], fecha_alta_desde='2026-06-01')
+    b = paquete('B', [3], [a['id']])
+    guardado = http.put(URL + '/paquetes', json={'version': 0, 'paquetes': [a, b]}).json()
+    seleccion = {'version': guardado['version'], 'paquete_ids': [a['id'], b['id']]}
+    normal = http.post(URL + '/calcular', json=seleccion).json()
+    con_filtro = http.post(URL + '/calcular', json={**seleccion, 'excluir_por_ultima_respuesta': True}).json()
+    assert not normal['filtra_ultima_respuesta'] and normal['descartados_ultima_respuesta'] == 0
+    assert con_filtro['filtra_ultima_respuesta']
+    assert con_filtro['descartados_ultima_respuesta'] == 3
+    assert con_filtro['personas'] == 8 and con_filtro['esperado_centavos'] == 4_400_000
+    assert con_filtro['no_activos'] == 2
+    assert [p['descartados_ultima_respuesta'] for p in con_filtro['paquetes']] == [2, 3]
+    solicitud = {**seleccion, 'excluir_por_ultima_respuesta': True}
+    solo_bloqueadas = http.post(URL + '/calcular', json={**solicitud, 'motivos_exclusion': ['cuenta_bloqueada']}).json()
+    assert solo_bloqueadas['motivos_aplicados'] == ['Cuenta bloqueada']
+    assert solo_bloqueadas['descartados_ultima_respuesta'] == 1
+    sin_motivos = http.post(URL + '/calcular', json={**solicitud, 'motivos_exclusion': []}).json()
+    assert sin_motivos == normal
+    assert http.post(URL + '/calcular', json={**solicitud, 'motivos_exclusion': ['inexistente']}).status_code == 422
+    catalogo = http.get(URL + '/motivos-respuesta').json()
+    assert {m['id'] for m in catalogo if m['excluir_por_defecto']} == MOTIVOS_PREDETERMINADOS
