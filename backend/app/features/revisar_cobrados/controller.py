@@ -2,7 +2,7 @@
 from datetime import date, datetime
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -21,6 +21,7 @@ SQL = Path(__file__).with_name('consulta.sql').read_text(encoding='utf-8')
 
 
 class FiltrosCobrados(BaseModel):
+    modo: Literal['cobrados', 'aplicados'] = 'cobrados'
     periodo_haber: Optional[str] = Field(default=None, max_length=6)
     fecha_desde: Optional[date] = None
     fecha_hasta: Optional[date] = None
@@ -128,7 +129,7 @@ def excel(
     if not descargar or consulta.estado_excel != 'lista':
         return {'estado': consulta.estado_excel}
     return FileResponse(
-        consulta.excel, filename='revisar-cobrados.xlsx',
+        consulta.excel, filename=f'revisar-{consulta.modo}.xlsx',
         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         headers={'Cache-Control': 'private, no-store'},
     )

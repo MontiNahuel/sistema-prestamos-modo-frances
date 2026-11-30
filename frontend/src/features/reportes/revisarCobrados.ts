@@ -76,10 +76,11 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'cobrado', titulo: 'Cobrado', tipo: 'dinero' },
     ], filas: resumen }],
     notas: [
-      'Para Débito Directo (MP), se suma el importe ajustado de cada registro OK de la presentación, una sola vez. Período haber corresponde a la lista e incluye cuotas de períodos anteriores.',
+      'Para Débito Directo (MP), se usa el importe ajustado del registro OK o el importe de la respuesta OK vinculada a la presentación. El período haber corresponde a la lista e incluye cuotas de períodos anteriores.',
       'En BNA se suman los importes de respuestas con código 0 verificadas en la vista de mora. El reporte no descuenta reversiones posteriores.',
       'Desde y Hasta filtran la generación de la presentación. Las fechas de aplicación y de movimiento se muestran en columnas separadas cuando están disponibles.',
       'El monto cobrado puede incluir cuota social.',
+      'El total aplicado suma cada asiento verificable una sola vez.',
       'Detalle y resumen corresponden a la misma consulta y lista seleccionada. Excel incluye todo el resultado, no sólo la página visible.',
     ],
     advertencias: [],

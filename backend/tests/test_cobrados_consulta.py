@@ -141,6 +141,15 @@ class RevisarCobradosTests(unittest.TestCase):
         self.db.execute("UPDATE cobrompdetalle SET referencia = 'sin referencia'")
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['numero_cuenta'], '0000000100000000000003')
 
+    def test_aplicacion_mp_con_respuesta_ok_y_estado_de_presentacion_vacio(self):
+        self.db.execute('UPDATE mp_presentacionmensual SET descripcion = NULL, importe_ajust = 100')
+        fila = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual(fila['importe_cobrado'], 20.15)
+        self.assertEqual(fila['id_movimiento'], 12)
+        self.assertEqual(fila['importe_movimiento'], 20.15)
+        self.db.execute("UPDATE cobrompdetalle SET referencia = '7-99'")
+        self.assertEqual(self.query(lista='MP / BAPRO - 7'), [])
+
     def test_mora_del_periodo_anterior_e_importacion_repetida_no_alteran_total_mp(self):
         self.db.execute('INSERT INTO cobromp VALUES(5,11,2)')
         self.db.execute('''

@@ -46,11 +46,14 @@ def esperar(http, url):
     pytest.fail('La consulta no terminó a tiempo')
 
 
-def fila(importe, lista='BNA / BNA - 1'):
+def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Decimal('75.27'),
+         importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3):
     return (
-        'BNA', 'BNA', lista, 1, importe, 2, 3, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
-        datetime(2026, 11, 4, 12, 30), '0000000100000000000002', 'CONSUMO', 'Plan Gold', Decimal('75.27'),
-        '00112233', datetime(2026, 11, 4, 12, 15),
+        'BNA', 'BNA', lista, 1, importe, 2, registro, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
+        datetime(2026, 11, 4, 12, 30) if movimiento else None,
+        '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
+        '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
+        movimiento, importe_movimiento, estado_lote,
     )
 
 
@@ -212,9 +215,9 @@ def test_presentados_sin_estado_quedan_fuera_del_total_cobrado(monkeypatch):
         assert params['periodo_haber'] == '202606'
         filas = [
             (lista, '202606', datetime(2026, 7, 7), 6, 41, 3, 'Comercio', '00112233',
-             '0000000100000000000002', 'CONSUMO', 'Plan Gold', Decimal('100.25')),
+             '0000000100000000000002', 'CONSUMO', 'Plan Gold', Decimal('100.25'), 'Sin respuesta vinculada', None),
             ('Otra lista', '202606', datetime(2026, 7, 8), 1, 42, 4, 'Comercio', '00445566',
-             None, 'CONSUMO', None, Decimal('89.95')),
+             None, 'CONSUMO', None, Decimal('89.95'), 'Respuesta procesada sin registros OK', None),
         ] if sql == historico.SQL_PENDIENTES else []
         lotes = iter([filas, []])
         yield SimpleNamespace(fetchmany=lambda size: next(lotes))
@@ -228,6 +231,7 @@ def test_presentados_sin_estado_quedan_fuera_del_total_cobrado(monkeypatch):
     datos = esperar(http, ruta + '?incluir_listas=true').json()
     assert datos['cobrado'] == datos['registros'] == 0
     assert datos['pendientes'][0]['presentado_centavos'] == 10025
+    assert datos['pendientes'][0]['estado_respuesta'] == 'Sin respuesta vinculada'
     assert datos['filas_pendientes'][0]['dni'] == '00112233'
     assert datos['filas_pendientes'][0]['numero_cuenta'] == '0000000100000000000002'
     assert http.get(ruta, params={'pagina_pendiente': 2}).json()['filas_pendientes'][0]['presentado_centavos'] == 8995
@@ -243,3 +247,43 @@ def test_presentados_sin_estado_quedan_fuera_del_total_cobrado(monkeypatch):
         assert b'00112233' in detalle_excel
         assert b'100.25' in detalle_excel
         assert b'89.95' not in detalle_excel
+        assert b'Sin respuesta vinculada' in libro.read('xl/worksheets/sheet3.xml')
+
+
+def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(monkeypatch):
+    pendiente = 'BNA / BNA - 2'
+    agrupadas = [
+        fila(Decimal('42.50'), importe_aplicado=None),
+        fila(Decimal('38.50'), importe_aplicado=None, registro=4),
+        fila(Decimal('200'), pendiente, movimiento=None, importe_aplicado=None,
+             importe_movimiento=None, estado_lote=1),
+    ]
+
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        lotes = iter([agrupadas if sql != historico.SQL_PENDIENTES else [], []])
+        yield SimpleNamespace(fetchmany=lambda size: next(lotes))
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    id_consulta = http.post(URL, json={'modo': 'aplicados', 'banco_id': 0}).json()['id']
+    ruta = f'{URL}/consultas/{id_consulta}'
+    datos = esperar(http, ruta + '?incluir_listas=true').json()
+    assert datos['modo'] == 'aplicados'
+    assert datos['aplicado'] == 7527
+    assert datos['movimientos'] == 1
+    assert datos['registros_aplicados'] == datos['sin_importe_individual'] == len(datos['filas']) == 2
+    assert datos['listas'][1]['estado_imputacion'] == 'Respuesta leída, pendiente de imputación'
+    filtrados = http.get(ruta, params={'lista': pendiente}).json()
+    assert filtrados['filas'] == []
+    assert filtrados['aplicado'] is None
+    assert filtrados['cobrado'] == 20000
+
+    excel = ruta + '/excel'
+    assert http.post(excel).status_code == 202
+    assert esperar(http, excel).json()['estado'] == 'lista'
+    descarga = http.get(excel, params={'descargar': True})
+    assert 'revisar-aplicados.xlsx' in descarga.headers['content-disposition']
+    with ZipFile(BytesIO(descarga.content)) as libro:
+        assert b'75.27' in libro.read('xl/worksheets/sheet2.xml')
+        assert b'BNA / BNA - 2' not in libro.read('xl/worksheets/sheet3.xml')

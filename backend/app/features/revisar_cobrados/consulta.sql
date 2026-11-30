@@ -99,10 +99,12 @@ WITH parametros AS (
     FROM respuestas_mp r
     WHERE r.id_item IS NOT NULL
 ), mp AS (
-    -- Mismo criterio que Débito Directo: un registro OK de la lista y su IMPORTE_AJUST.
+    -- Si la presentación no tiene estado, se acepta sólo una respuesta OK vinculada al ítem exacto.
     SELECT 'MP' AS fuente_cobro, e.banco, e.id_lista, e.fechageneracion,
            d.idcobromp AS id_cobro, m.idpresentacionmensualenvreg AS id_registro,
-           m.idprestador, m.idprestamo, m.idcuota, NVL(m.importe_ajust, 0) AS importe_cobrado,
+           m.idprestador, m.idprestamo, m.idcuota,
+           CASE WHEN UPPER(TRIM(m.descripcion)) = 'OK' THEN NVL(m.importe_ajust, 0)
+                ELSE d.importe END AS importe_cobrado,
            NVL(d.importe, m.importe_ajust) AS importe_respuesta,
            COALESCE(d.cuenta, CASE WHEN REGEXP_LIKE(TRIM(m.idnumerodescuento), '^[0-9]{22}$')
                                    THEN TRIM(m.idnumerodescuento) END) AS numero_cuenta,
@@ -122,6 +124,7 @@ WITH parametros AS (
     LEFT JOIN prestaprod.persona per ON per.idpersona = NVL(m.idpersona, po.idpersona)
         AND per.iddocumento_tipo = 1
     WHERE UPPER(TRIM(m.descripcion)) = 'OK'
+       OR (TRIM(m.descripcion) IS NULL AND d.importe IS NOT NULL)
 ), reporte AS (
     SELECT /*+ materialize */ * FROM bna
     UNION ALL
@@ -138,7 +141,7 @@ WITH parametros AS (
 ), candidatas AS (
     -- Sin enlace directo de respuesta a asiento, sólo se conservan coincidencias unívocas.
     SELECT r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo, r.cantidad, r.importe_grupo,
-           m.fechamovimiento, m.importe AS importe_aplicado,
+           m.idprestamoctacte, m.fechamovimiento, m.importe AS importe_aplicado,
            CASE WHEN TRUNC(d.fechaultact) = TRUNC(m.fechamovimiento)
                 THEN d.fechaultact END AS fecha_aplicacion,
            COUNT(*) OVER (PARTITION BY r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo) AS movimientos,
@@ -166,7 +169,9 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        CASE WHEN a.cantidad = 1 THEN a.importe_aplicado
             WHEN a.importe_aplicado = a.importe_grupo THEN r.importe_respuesta
        END AS importe_aplicado,
-       r.dni, a.fechamovimiento AS fecha_movimiento
+       r.dni, a.fechamovimiento AS fecha_movimiento,
+       a.idprestamoctacte AS id_movimiento, a.importe_aplicado AS importe_movimiento,
+       r.estado_lote
 FROM reporte r
 LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo

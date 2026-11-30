@@ -46,6 +46,10 @@ class Consulta:
     trabajo: Future | None = None
 
     @property
+    def modo(self) -> str:
+        return self.filtros.get('modo', 'cobrados')
+
+    @property
     def db(self) -> Path:
         return Path(_directorio.name) / f'{self.id}.sqlite'
 
@@ -110,14 +114,16 @@ def obtener(id_consulta: str, operador_id: int) -> Consulta:
 
 def _convertir(fila):
     (origen, banco, lista, id_lista, importe, id_cobro, id_registro, prestamo, cuota,
-     periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento) = fila
+     periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento,
+     id_movimiento, importe_movimiento, estado_lote) = fila
     if importe is None:
         raise ValueError('Oracle devolvió un cobro sin importe')
     return (
         origen, banco, lista, id_lista, _centavos(importe), id_cobro, id_registro, prestamo, cuota,
         periodo, generacion.isoformat(), tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
         plan, _centavos(importe_aplicado) if importe_aplicado is not None else None,
-        dni, movimiento.isoformat() if movimiento else None,
+        dni, movimiento.isoformat() if movimiento else None, id_movimiento,
+        _centavos(importe_movimiento) if importe_movimiento is not None else None, estado_lote,
     )
 
 
@@ -143,7 +149,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     periodohaber TEXT, fechageneracion TEXT, tipo_prestamo TEXT,
                     fecha_aplicacion TEXT, numero_cuenta TEXT, tipo_producto TEXT,
                     plan_producto TEXT, importe_aplicado_centavos INTEGER,
-                    dni TEXT, fecha_movimiento TEXT
+                    dni TEXT, fecha_movimiento TEXT, id_movimiento INTEGER,
+                    importe_movimiento_centavos INTEGER, estado_lote INTEGER
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -152,28 +159,51 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        'INSERT INTO detalle VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                         map(_convertir, lote),
                     )
             _verificar_vigencia(consulta)
             db.executescript('''
                 CREATE INDEX ix_detalle_lista ON detalle(lista_cobro);
+                CREATE INDEX ix_detalle_aplicado ON detalle(lista_cobro) WHERE id_movimiento IS NOT NULL;
                 CREATE TABLE listas AS
-                SELECT lista_cobro AS lista, COUNT(*) AS registros,
-                       SUM(importe_cobrado_centavos) AS cobrado
-                FROM detalle GROUP BY lista_cobro;
+                WITH movimientos AS (
+                    SELECT lista_cobro, COUNT(*) AS movimientos, SUM(importe) AS aplicado
+                    FROM (
+                        SELECT lista_cobro, id_movimiento, MAX(importe_movimiento_centavos) AS importe
+                        FROM detalle WHERE id_movimiento IS NOT NULL
+                        GROUP BY lista_cobro, id_movimiento
+                    ) GROUP BY lista_cobro
+                )
+                SELECT d.lista_cobro AS lista, COUNT(*) AS registros,
+                       SUM(d.importe_cobrado_centavos) AS cobrado,
+                       COUNT(d.id_movimiento) AS registros_aplicados,
+                       COALESCE(m.movimientos, 0) AS movimientos, m.aplicado,
+                       COUNT(CASE WHEN d.id_movimiento IS NOT NULL AND d.importe_aplicado_centavos IS NULL THEN 1 END)
+                           AS registros_sin_importe_individual,
+                       CASE WHEN COUNT(d.id_movimiento) = COUNT(*) THEN 'Imputada'
+                            WHEN COUNT(d.id_movimiento) > 0 THEN 'Imputación parcial verificada'
+                            WHEN COUNT(CASE WHEN d.estado_lote = 1 THEN 1 END) = COUNT(*)
+                                THEN 'Respuesta leída, pendiente de imputación'
+                            ELSE 'Sin imputación verificable' END AS estado_imputacion
+                FROM detalle d LEFT JOIN movimientos m ON m.lista_cobro = d.lista_cobro
+                GROUP BY d.lista_cobro;
                 CREATE UNIQUE INDEX ix_listas ON listas(lista);
                 CREATE TABLE detalle_pendiente (
                     lista TEXT NOT NULL, periodohaber TEXT, fechageneracion TEXT NOT NULL,
                     id_registro INTEGER, idprestamo INTEGER, idcuota INTEGER, tipo_prestamo TEXT,
                     dni TEXT, numero_cuenta TEXT, tipo_producto TEXT, plan_producto TEXT,
-                    presentado_centavos INTEGER NOT NULL
+                    presentado_centavos INTEGER NOT NULL, estado_respuesta TEXT NOT NULL,
+                    resultado_presentacion TEXT
                 );
             ''')
-            if parametros.get('banco_id'):
+            banco_id = parametros.get('banco_id')
+            if banco_id != 0 and (banco_id is not None or consulta.modo == 'aplicados'):
                 _verificar_vigencia(consulta)
+                filtros_pendientes = {k: v for k, v in parametros.items() if k != 'lista'}
+                filtros_pendientes['incluir_con_respuesta'] = int(consulta.modo == 'aplicados')
                 with oracle_client.cursor_consulta(
-                    SQL_PENDIENTES, {k: v for k, v in parametros.items() if k != 'lista'},
+                    SQL_PENDIENTES, filtros_pendientes,
                     lote=5000, timeout_ms=TIMEOUT_ORACLE_MS,
                 ) as cursor:
                     while not consulta.cancelada.is_set():
@@ -181,16 +211,19 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                         if not lote or consulta.cancelada.is_set():
                             break
                         db.executemany(
-                            'INSERT INTO detalle_pendiente VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                            ((lista, periodo, fecha.isoformat(), *datos, _centavos(importe))
-                             for lista, periodo, fecha, *datos, importe in lote),
+                            'INSERT INTO detalle_pendiente VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                            ((lista, periodo, fecha.isoformat(), *datos, _centavos(importe), estado, resultado)
+                             for lista, periodo, fecha, *datos, importe, estado, resultado in lote),
                         )
             _verificar_vigencia(consulta)
             db.executescript('''
                 CREATE INDEX ix_detalle_pendiente_lista ON detalle_pendiente(lista);
+                DELETE FROM detalle_pendiente AS p WHERE EXISTS (
+                    SELECT 1 FROM detalle d WHERE d.lista_cobro = p.lista AND d.id_registro = p.id_registro
+                );
                 CREATE TABLE pendientes AS
                 SELECT lista, periodohaber, fechageneracion, COUNT(*) AS registros,
-                       SUM(presentado_centavos) AS presentado_centavos
+                       SUM(presentado_centavos) AS presentado_centavos, MAX(estado_respuesta) AS estado_respuesta
                 FROM detalle_pendiente GROUP BY lista, periodohaber, fechageneracion;
                 CREATE UNIQUE INDEX ix_pendientes_lista ON pendientes(lista);
             ''')
@@ -208,14 +241,19 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
         consulta.acceso = monotonic()
 
 
-def _por_lista(lista: str | None) -> tuple[str, tuple]:
-    return (' WHERE lista_cobro = ?', (lista,)) if lista else ('', ())
+def _filtros_detalle(consulta: Consulta, lista: str | None) -> tuple[str, tuple]:
+    filtros = []
+    if lista:
+        filtros.append('lista_cobro = ?')
+    if consulta.modo == 'aplicados':
+        filtros.append('id_movimiento IS NOT NULL')
+    return (' WHERE ' + ' AND '.join(filtros) if filtros else '', (lista,) if lista else ())
 
 
 def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: bool, pagina_pendiente: int = 1) -> dict:
     if consulta.estado != 'lista':
         return {'estado': consulta.estado}
-    where, params = _por_lista(lista)
+    where, params = _filtros_detalle(consulta, lista)
     where_pendientes = ' WHERE lista = ?' if lista else ''
     with closing(sqlite3.connect(consulta.db)) as db:
         db.row_factory = sqlite3.Row
@@ -224,7 +262,11 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             (*params, TAMANIO_PAGINA, (pagina - 1) * TAMANIO_PAGINA),
         ).fetchall()
         resumen = db.execute(
-            'SELECT COUNT(*), COALESCE(SUM(registros), 0), COALESCE(SUM(cobrado), 0) FROM listas'
+            '''SELECT COUNT(*) AS cantidad_listas, COALESCE(SUM(registros), 0) AS registros,
+                      COALESCE(SUM(cobrado), 0) AS cobrado, COALESCE(SUM(registros_aplicados), 0) AS registros_aplicados,
+                      COUNT(aplicado) AS listas_aplicadas, COALESCE(SUM(movimientos), 0) AS movimientos,
+                      SUM(aplicado) AS aplicado, COALESCE(SUM(registros_sin_importe_individual), 0) AS sin_importe_individual
+               FROM listas'''
             + where_pendientes, params,
         ).fetchone()
         filas_pendientes = db.execute(
@@ -232,8 +274,8 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             (*params, TAMANIO_PAGINA, (pagina_pendiente - 1) * TAMANIO_PAGINA),
         )
         respuesta = {
-            'estado': 'lista', 'filas': [dict(f) for f in filas], 'generado': consulta.generado,
-            'cantidad_listas': resumen[0], 'registros': resumen[1], 'cobrado': resumen[2],
+            'estado': 'lista', 'modo': consulta.modo, 'filas': [dict(f) for f in filas], 'generado': consulta.generado,
+            **dict(resumen),
             'filas_pendientes': [dict(f) for f in filas_pendientes],
         }
         if incluir_listas:
@@ -261,7 +303,7 @@ def iniciar_excel(consulta: Consulta, lista: str | None) -> str:
 
 
 def _crear_excel(consulta: Consulta, lista: str | None) -> None:
-    where, params = _por_lista(lista)
+    where, params = _filtros_detalle(consulta, lista)
     where_pendientes = ' WHERE lista = ?' if lista else ''
     columnas = (
         ('dni', 'DNI'),
@@ -273,6 +315,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('tipo_producto', 'Tipo de producto'),
         ('plan_producto', 'Plan del producto'),
         ('importe_aplicado_centavos', 'Importe aplicado'),
+        ('id_movimiento', 'ID movimiento contable'),
         ('fechageneracion', 'Fecha de generación'),
         ('tipo_prestamo', 'Tipo de préstamo'),
         ('fuente_cobro', 'Origen'),
@@ -304,6 +347,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
             condiciones.write_row(0, 0, ['Filtro', 'Valor'], cabecera)
             condiciones_rows = [
                 ('Fuente', 'Oracle histórico'),
+                ('Modo', consulta.modo.capitalize()),
                 ('Período haber', consulta.filtros.get('periodo_haber') or 'Todos'),
                 ('Generación desde', consulta.filtros.get('fecha_desde') or 'Sin límite'),
                 ('Generación hasta (inclusive)', consulta.filtros.get('fecha_hasta') or 'Sin límite'),
@@ -312,20 +356,28 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ('Lista', lista or 'Todas'),
                 ('Consulta', consulta.generado),
                 ('Fechas contables', 'Aplicación: actualización del cobro del mismo día. Movimiento: fecha del asiento en cuenta corriente.'),
-                ('Importe cobrado', 'Para MP es el importe ajustado de cada registro OK de la presentación. Puede incluir cuota social.'),
+                ('Importe cobrado', 'Para MP se usa el importe ajustado de la presentación OK o la respuesta OK vinculada al registro. Puede incluir cuota social.'),
+                ('Importe aplicado', 'El total suma cada movimiento verificable una sola vez. Si un asiento agrupa registros y no se puede distribuir el monto, el importe individual queda vacío.'),
+                ('Imputación', 'Si falta una respuesta vinculada o un asiento verificable, la imputación queda sin confirmar.'),
             ]
             for i, fila in enumerate(condiciones_rows, 1):
                 condiciones.write_row(i, 0, fila)
 
-            resumen = libro.add_worksheet('Cobrado por lista')
+            resumen = libro.add_worksheet('Estado por lista')
             resumen.set_column(0, 0, 34)
-            resumen.set_column(1, 2, 18)
+            resumen.set_column(1, 7, 22)
+            resumen.set_column(7, 7, 42)
             resumen.freeze_panes(1, 0)
-            resumen.write_row(0, 0, ['Lista', 'Registros', 'Cobrado'], cabecera)
+            resumen.write_row(0, 0, ['Lista', 'Registros cobrados', 'Cobrado', 'Registros aplicados',
+                                      'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación'], cabecera)
             grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
-            for i, (nombre, cantidad, total) in enumerate(grupos, 1):
-                resumen.write_row(i, 0, [nombre, cantidad])
-                resumen.write_number(i, 2, total / 100, dinero)
+            for i, grupo in enumerate(grupos, 1):
+                resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
+                resumen.write_number(i, 2, grupo['cobrado'] / 100, dinero)
+                resumen.write_row(i, 3, [grupo['registros_aplicados'], grupo['movimientos']])
+                if grupo['aplicado'] is not None:
+                    resumen.write_number(i, 5, grupo['aplicado'] / 100, dinero)
+                resumen.write_row(i, 6, [grupo['registros_sin_importe_individual'], grupo['estado_imputacion']])
 
             hoja = None
             for i, valores in enumerate(db.execute(f'SELECT * FROM detalle{where} ORDER BY rowid', params)):
@@ -354,33 +406,37 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 f'SELECT * FROM pendientes{where_pendientes} ORDER BY fechageneracion, lista', params,
             )
             hoja_pendientes = None
-            for i, (nombre, periodo, generacion, cantidad, total) in enumerate(pendientes, 1):
+            for i, (nombre, periodo, generacion, cantidad, total, estado_respuesta) in enumerate(pendientes, 1):
                 if hoja_pendientes is None:
-                    hoja_pendientes = libro.add_worksheet('Sin estado de cobro')
+                    nombre_hoja = 'Presentaciones a revisar' if consulta.modo == 'aplicados' else 'Sin estado de cobro'
+                    hoja_pendientes = libro.add_worksheet(nombre_hoja)
                     hoja_pendientes.freeze_panes(1, 0)
                     hoja_pendientes.set_column(0, 0, 44)
                     hoja_pendientes.set_column(1, 4, 24)
-                    hoja_pendientes.write_row(0, 0, ['Lista', 'Período haber', 'Generación', 'Registros', 'Importe presentado'], cabecera)
+                    hoja_pendientes.set_column(5, 5, 42)
+                    hoja_pendientes.write_row(0, 0, ['Lista', 'Período haber', 'Generación', 'Registros', 'Importe presentado', 'Estado de la respuesta'], cabecera)
                 hoja_pendientes.write_row(i, 0, [nombre, periodo])
                 hoja_pendientes.write_datetime(i, 2, datetime.fromisoformat(generacion), fecha)
                 hoja_pendientes.write_number(i, 3, cantidad)
                 hoja_pendientes.write_number(i, 4, total / 100, dinero)
+                hoja_pendientes.write_string(i, 5, estado_respuesta)
 
             detalle_pendiente = db.execute(f'SELECT * FROM detalle_pendiente{where_pendientes} ORDER BY rowid', params)
             hoja_detalle_pendiente = None
             for i, valores in enumerate(detalle_pendiente):
                 parte, fila = divmod(i, FILAS_EXCEL)
                 if fila == 0:
-                    nombre = 'Detalle sin estado' if parte == 0 else f'Detalle sin estado {parte + 1}'
+                    titulo = 'Detalle a revisar' if consulta.modo == 'aplicados' else 'Detalle sin estado'
+                    nombre = titulo if parte == 0 else f'{titulo} {parte + 1}'
                     hoja_detalle_pendiente = libro.add_worksheet(nombre)
                     hoja_detalle_pendiente.freeze_panes(1, 0)
-                    hoja_detalle_pendiente.set_column(0, 11, 20)
+                    hoja_detalle_pendiente.set_column(0, 12, 20)
                     hoja_detalle_pendiente.set_column(1, 1, 26)
                     hoja_detalle_pendiente.set_column(3, 6, 34)
                     hoja_detalle_pendiente.write_row(0, 0, [
                         'DNI', 'Nro. de cuenta', 'ID préstamo', 'Tipo de producto', 'Plan del producto',
                         'Tipo de préstamo', 'Lista', 'ID registro', 'Cuota', 'Período haber',
-                        'Fecha de generación', 'Importe presentado',
+                        'Fecha de generación', 'Importe presentado', 'Resultado en presentación',
                     ], cabecera)
                 hoja_detalle_pendiente.write_row(fila + 1, 0, [
                     valores['dni'], valores['numero_cuenta'], valores['idprestamo'], valores['tipo_producto'],
@@ -389,6 +445,8 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ])
                 hoja_detalle_pendiente.write_datetime(fila + 1, 10, datetime.fromisoformat(valores['fechageneracion']), fecha)
                 hoja_detalle_pendiente.write_number(fila + 1, 11, valores['presentado_centavos'] / 100, dinero)
+                if valores['resultado_presentacion']:
+                    hoja_detalle_pendiente.write_string(fila + 1, 12, valores['resultado_presentacion'])
         estado = 'lista'
     except Exception:
         logger.exception('Falló la exportación de Revisar cobrados')
