@@ -1,6 +1,11 @@
 import type { TablaReporte } from '../reportes/reportes';
 
-export type TipoReporteExtra = 'catalinas-cobros';
+export type TipoReporteExtra =
+  | 'catalinas-cobros'
+  | 'catalinas-cartera'
+  | 'catalinas-conciliacion'
+  | 'catalinas-control-simple'
+  | 'catalinas-lotes';
 
 export interface DefinicionReporteExtra {
   id: TipoReporteExtra;
@@ -16,6 +21,34 @@ export const TIPOS_REPORTE_EXTRA: DefinicionReporteExtra[] = [
     descripcion:
       'Cruza cobros de Canal 12 (prestaprod) contra préstamos y cuotas de Prestador 68, incluyendo meses sin lote cargado.',
     origen: 'Oracle DB (prestaprod)',
+  },
+  {
+    id: 'catalinas-cartera',
+    titulo: 'Cartera y Cuotas Catalinas (Cuotas + Cobros)',
+    descripcion:
+      'Muestra el detalle cuota por cuota desde prestamocuotas en tiempo real cruzado con cobros aplicados y errores de cobrodetalle.',
+    origen: 'Oracle Cuotas + Cobros (solo lectura)',
+  },
+  {
+    id: 'catalinas-conciliacion',
+    titulo: 'Conciliación y Simulador Excel Catalinas',
+    descripcion:
+      'Permite acumular uno o varios Excels de rendición en el navegador, cruzarlos 1 a 1 contra Oracle y simular la imputación virtual FIFO sobre MV.',
+    origen: 'Excel + Oracle (solo lectura)',
+  },
+  {
+    id: 'catalinas-control-simple',
+    titulo: 'Control Simple Excel Catalinas (Cobrado / No cobrado)',
+    descripcion:
+      'Carga un archivo Excel por vez y muestra directamente qué registros fueron cobrados y cuáles no (con el error exacto de cobrodetalle).',
+    origen: 'Excel + Oracle Cobros (solo lectura)',
+  },
+  {
+    id: 'catalinas-lotes',
+    titulo: 'Auditoría de Lotes Huarpes (Canal 12)',
+    descripcion:
+      'Lista todos los lotes (IDCOBRO) de Huarpes con actividad Catalinas, detecta meses faltantes, desfases de período y permite ver el detalle interno de cada lote.',
+    origen: 'Oracle Cobros (solo lectura)',
   },
 ];
 

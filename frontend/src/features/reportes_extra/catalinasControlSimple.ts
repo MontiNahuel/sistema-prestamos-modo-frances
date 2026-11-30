@@ -1,0 +1,110 @@
+import type { TablaReporte } from '../reportes/reportes';
+import type {
+  CatalinasExcelFilaInput,
+  CatalinasLoteDetectado,
+} from './catalinasConciliacion';
+
+export type EstadoControlSimple = 'COBRADO' | 'NO_COBRADO';
+
+export interface CatalinasControlSimpleRequestPayload {
+  filas: CatalinasExcelFilaInput[];
+  periodo_oracle_override: string | null;
+  haber_estricto: boolean;
+}
+
+export interface CatalinasControlSimpleFilaResult {
+  fila_excel: number;
+  fecha: string;
+  dni: string;
+  nombre: string | null;
+  importe: number;
+  estado: EstadoControlSimple;
+  cobrado_en_otro_periodo: boolean;
+  idcobro: number | null;
+  periodo_haber_lote: string | null;
+  fecha_recepcion_lote: string | null;
+  idprestamo: number | null;
+  cuota_periodo: string | null;
+  detalle_oracle: string;
+}
+
+export interface CatalinasControlSimpleResumen {
+  archivo: string;
+  total_filas: number;
+  total_importe_excel: number;
+  cobrados: number;
+  importe_cobrados: number;
+  cobrados_mismo_periodo: number;
+  importe_cobrados_mismo_periodo: number;
+  cobrados_otro_periodo: number;
+  importe_cobrados_otro_periodo: number;
+  no_cobrados: number;
+  importe_no_cobrados: number;
+}
+
+export interface CatalinasControlSimpleResponse {
+  haber_estricto: boolean;
+  lotes_detectados: CatalinasLoteDetectado[];
+  periodos_sin_lote: string[];
+  periodos_posteriores_usados: string[];
+  resumen: CatalinasControlSimpleResumen;
+  filas: CatalinasControlSimpleFilaResult[];
+}
+
+export function etiquetaEstadoControlSimple(
+  estado: EstadoControlSimple,
+  cobradoEnOtroPeriodo = false
+): string {
+  if (estado === 'COBRADO') {
+    return cobradoEnOtroPeriodo ? 'Cobrado (otro período)' : 'Cobrado';
+  }
+  return 'No cobrado';
+}
+
+export function claseBadgeEstadoControlSimple(
+  estado: EstadoControlSimple,
+  cobradoEnOtroPeriodo = false
+): string {
+  if (estado === 'COBRADO') {
+    return cobradoEnOtroPeriodo
+      ? 'reportes-estado reportes-estado-pendiente'
+      : 'reportes-estado reportes-estado-pagada';
+  }
+  return 'reportes-estado reportes-estado-vencida';
+}
+
+export function construirTablaExcelControlSimple(
+  filas: CatalinasControlSimpleFilaResult[]
+): TablaReporte {
+  return {
+    titulo: 'Control Simple Excel Catalinas',
+    columnas: [
+      { key: 'fila_excel', titulo: 'Fila', tipo: 'numero' },
+      { key: 'fecha', titulo: 'Fecha Excel', tipo: 'fecha' },
+      { key: 'dni', titulo: 'DNI' },
+      { key: 'nombre', titulo: 'Persona' },
+      { key: 'importe', titulo: 'Importe', tipo: 'dinero' },
+      { key: 'estado', titulo: 'Estado' },
+      { key: 'idcobro', titulo: 'Lote (ID Cobro)', tipo: 'numero' },
+      { key: 'periodo_haber_lote', titulo: 'Período Haber Lote' },
+      { key: 'fecha_recepcion_lote', titulo: 'Fecha Recepción', tipo: 'fecha' },
+      { key: 'idprestamo', titulo: 'ID Préstamo', tipo: 'numero' },
+      { key: 'cuota_periodo', titulo: 'Período Cuota' },
+      { key: 'detalle_oracle', titulo: 'Detalle / Error Oracle' },
+    ],
+    filas: filas.map((f) => ({
+      fila_excel: f.fila_excel,
+      fecha: f.fecha,
+      dni: f.dni,
+      nombre: f.nombre,
+      importe: Math.round(f.importe * 100),
+      estado: etiquetaEstadoControlSimple(f.estado, f.cobrado_en_otro_periodo),
+      idcobro: f.idcobro,
+      periodo_haber_lote: f.periodo_haber_lote,
+      fecha_recepcion_lote: f.fecha_recepcion_lote,
+      idprestamo: f.idprestamo,
+      cuota_periodo: f.cuota_periodo,
+      detalle_oracle: f.detalle_oracle,
+    })),
+  };
+}

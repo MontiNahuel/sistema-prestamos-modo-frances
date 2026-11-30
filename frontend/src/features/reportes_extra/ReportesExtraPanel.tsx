@@ -3,6 +3,10 @@ import { ApiError } from '../../services/api/client';
 import { formatPesos } from '../../utils/formatters';
 import { agregarTablaExcel, descargarLibroExcel } from '../reportes/exportarReporte';
 import '../reportes/reportes.css';
+import { CatalinasCarteraView } from './CatalinasCarteraView';
+import { CatalinasConciliacionView } from './CatalinasConciliacionView';
+import { CatalinasControlSimpleView } from './CatalinasControlSimpleView';
+import { CatalinasLotesView } from './CatalinasLotesView';
 import {
   claseBadgeEstadoCatalinas,
   clasificarEstadoCatalinas,
@@ -140,127 +144,135 @@ export function ReportesExtraPanel() {
     }
   };
 
+  const selectorReporte = (
+    <label className="reportes-selector">
+      Tipo de reporte extra
+      <select
+        aria-label="Tipo de reporte extra"
+        value={tipoReporte}
+        onChange={(e) => cambiarTipoReporte(e.target.value as TipoReporteExtra)}
+      >
+        {TIPOS_REPORTE_EXTRA.map((tipo, i) => (
+          <option key={tipo.id} value={tipo.id}>
+            {`${String(i + 1).padStart(2, '0')} · ${tipo.titulo}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
   return (
-    <section className="reportes" aria-labelledby="reportes-extra-titulo">
-      <div className="reportes-encabezado">
-        <div>
-          <h2 id="reportes-extra-titulo">Reportes Extra</h2>
-          <p>{definicionActiva.descripcion}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="reportes-etiqueta">{definicionActiva.origen}</span>
-          <button
-            type="button"
-            className="reportes-excel"
-            disabled={!respuesta || filasFiltradas.length === 0 || exportando}
-            onClick={() => void exportarExcel()}
-          >
-            {exportando ? 'Generando Excel...' : 'Descargar Excel'}
-          </button>
-        </div>
-      </div>
+    <section className="reportes" aria-label="Reportes Extra">
+      {tipoReporte === 'catalinas-cobros' && (
+        <form className="reportes-filtros" onSubmit={(e) => void ejecutarConsulta(e)}>
+          {selectorReporte}
 
-      <form className="reportes-filtros" onSubmit={(e) => void ejecutarConsulta(e)}>
-        <label className="reportes-selector">
-          Tipo de reporte extra
-          <select
-            aria-label="Tipo de reporte extra"
-            value={tipoReporte}
-            onChange={(e) => cambiarTipoReporte(e.target.value as TipoReporteExtra)}
-          >
-            {TIPOS_REPORTE_EXTRA.map((tipo, i) => (
-              <option key={tipo.id} value={tipo.id}>
-                {`${String(i + 1).padStart(2, '0')} · ${tipo.titulo}`}
-              </option>
-            ))}
-          </select>
-        </label>
+          <label>
+            Período haber desde
+            <input
+              type="month"
+              required
+              value={filtros.periodoDesde}
+              onChange={(e) => setFiltros({ ...filtros, periodoDesde: e.target.value })}
+            />
+          </label>
 
-        {tipoReporte === 'catalinas-cobros' && (
-          <>
+          <label>
+            Período haber hasta (opcional)
+            <input
+              type="month"
+              value={filtros.periodoHasta}
+              onChange={(e) => setFiltros({ ...filtros, periodoHasta: e.target.value })}
+            />
+          </label>
+
+          <label>
+            Usar tolerancia
+            <select
+              value={filtros.usarTolerancia}
+              onChange={(e) =>
+                setFiltros({ ...filtros, usarTolerancia: e.target.value as UsarTolerancia })
+              }
+            >
+              <option value="N">No (importe exacto)</option>
+              <option value="S">Sí (margen %)</option>
+            </select>
+          </label>
+
+          {filtros.usarTolerancia === 'S' && (
             <label>
-              Período haber desde
+              Tolerancia vs cuota (%)
               <input
-                type="month"
-                required
-                value={filtros.periodoDesde}
-                onChange={(e) => setFiltros({ ...filtros, periodoDesde: e.target.value })}
-              />
-            </label>
-
-            <label>
-              Período haber hasta (opcional)
-              <input
-                type="month"
-                value={filtros.periodoHasta}
-                onChange={(e) => setFiltros({ ...filtros, periodoHasta: e.target.value })}
-              />
-            </label>
-
-            <label>
-              Usar tolerancia
-              <select
-                value={filtros.usarTolerancia}
+                type="number"
+                min="0"
+                max="100"
+                step="0.5"
+                value={filtros.toleranciaPctPorcentaje}
                 onChange={(e) =>
-                  setFiltros({ ...filtros, usarTolerancia: e.target.value as UsarTolerancia })
+                  setFiltros({ ...filtros, toleranciaPctPorcentaje: e.target.value })
                 }
-              >
-                <option value="N">No (importe exacto)</option>
-                <option value="S">Sí (margen %)</option>
-              </select>
-            </label>
-
-            {filtros.usarTolerancia === 'S' && (
-              <label>
-                Tolerancia vs cuota (%)
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                  value={filtros.toleranciaPctPorcentaje}
-                  onChange={(e) =>
-                    setFiltros({ ...filtros, toleranciaPctPorcentaje: e.target.value })
-                  }
-                />
-              </label>
-            )}
-
-            <label>
-              Ver meses sin lote cargado
-              <select
-                value={filtros.verSinLote}
-                onChange={(e) =>
-                  setFiltros({ ...filtros, verSinLote: e.target.value as VerSinLote })
-                }
-              >
-                <option value="S">Sí (S)</option>
-                <option value="N">No (N)</option>
-              </select>
-            </label>
-
-            <label className="reportes-buscar">
-              DNIs separados por coma (vacío = todos)
-              <input
-                type="text"
-                placeholder="Ej: 28701648, 34776005"
-                value={filtros.dnis}
-                onChange={(e) => setFiltros({ ...filtros, dnis: e.target.value })}
               />
             </label>
+          )}
 
-            <div className="flex items-end">
-              <button type="submit" className="reportes-primario w-full" disabled={cargando}>
-                {cargando ? 'Consultando Oracle...' : 'Consultar Oracle'}
-              </button>
-            </div>
-          </>
-        )}
-      </form>
+          <label>
+            Ver meses sin lote cargado
+            <select
+              value={filtros.verSinLote}
+              onChange={(e) =>
+                setFiltros({ ...filtros, verSinLote: e.target.value as VerSinLote })
+              }
+            >
+              <option value="S">Sí (S)</option>
+              <option value="N">No (N)</option>
+            </select>
+          </label>
 
-      {error && <div className="reportes-error">{error}</div>}
+          <label className="reportes-buscar">
+            DNIs separados por coma (vacío = todos)
+            <input
+              type="text"
+              placeholder="Ej: 28701648, 34776005"
+              value={filtros.dnis}
+              onChange={(e) => setFiltros({ ...filtros, dnis: e.target.value })}
+            />
+          </label>
 
-      {!respuesta && !cargando && !error && (
+          <div className="flex items-end gap-2">
+            <button type="submit" className="reportes-primario flex-1" disabled={cargando}>
+              {cargando ? 'Consultando Oracle...' : 'Consultar Oracle'}
+            </button>
+            <button
+              type="button"
+              className="reportes-excel"
+              disabled={!respuesta || filasFiltradas.length === 0 || exportando}
+              onClick={() => void exportarExcel()}
+            >
+              {exportando ? 'Exportando...' : 'Excel'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {tipoReporte === 'catalinas-cartera' && (
+        <CatalinasCarteraView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'catalinas-conciliacion' && (
+        <CatalinasConciliacionView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'catalinas-control-simple' && (
+        <CatalinasControlSimpleView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'catalinas-lotes' && (
+        <CatalinasLotesView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'catalinas-cobros' && error && <div className="reportes-error">{error}</div>}
+
+      {tipoReporte === 'catalinas-cobros' && !respuesta && !cargando && !error && (
         <div className="reportes-vacio">
           Seleccione un reporte extra, configure los parámetros y presione{' '}
           <strong>Consultar Oracle</strong> para ejecutar la consulta contra la base histórica. Si
@@ -268,11 +280,11 @@ export function ReportesExtraPanel() {
         </div>
       )}
 
-      {cargando && (
+      {tipoReporte === 'catalinas-cobros' && cargando && (
         <div className="reportes-vacio">Ejecutando consulta en Oracle (prestaprod)...</div>
       )}
 
-      {respuesta && !cargando && (
+      {tipoReporte === 'catalinas-cobros' && respuesta && !cargando && (
         <>
           <div className="reportes-resumen">
             <div>
