@@ -1,10 +1,13 @@
 import logging
+from collections import defaultdict
+from datetime import date
+from functools import cache
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, computed_field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -27,19 +30,41 @@ class Paquete(BaseModel):
     nombre: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     tipo_ids: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list)
     paquete_ids: list[UUID] = Field(default_factory=list)
+    fecha_alta_desde: date | None = None
 
 
 class Configuracion(BaseModel):
     version: int = Field(ge=0)
     paquetes: list[Paquete]
 
+    @computed_field
+    @property
+    def paquetes_con_fecha_alta(self) -> list[UUID]:
+        return [id_paquete for id_paquete, tipos in _expandir(self.paquetes).items()
+                if any(fecha is not None for fecha in tipos.values())]
+
 
 class Seleccion(BaseModel):
     version: int = Field(ge=0)
     paquete_ids: list[UUID] = Field(min_length=1)
+    omitir_fecha_alta_paquete_ids: list[UUID] = Field(default_factory=list)
 
 
-def _expandir(paquetes: list[Paquete]) -> dict[UUID, set[int]]:
+TiposPorFecha = dict[int, date | None]
+
+
+def _unir_tipos(*grupos: TiposPorFecha) -> TiposPorFecha:
+    """Un tipo entra si cumple al menos uno de los caminos por los que fue incluido."""
+    unidos: TiposPorFecha = {}
+    for grupo in grupos:
+        for tipo, fecha in grupo.items():
+            actual = unidos.get(tipo)
+            if tipo not in unidos or fecha is None or (actual is not None and fecha < actual):
+                unidos[tipo] = fecha
+    return unidos
+
+
+def _expandir(paquetes: list[Paquete]) -> dict[UUID, TiposPorFecha]:
     por_id = {p.id: p for p in paquetes}
     if len(por_id) != len(paquetes) or len({p.nombre.casefold() for p in paquetes}) != len(paquetes):
         raise HTTPException(422, 'Cada paquete debe tener un nombre distinto.')
@@ -49,30 +74,37 @@ def _expandir(paquetes: list[Paquete]) -> dict[UUID, set[int]]:
         if any(hijo not in por_id for hijo in p.paquete_ids):
             raise HTTPException(422, f'«{p.nombre}» contiene un paquete que ya no está disponible.')
     orden = TopologicalSorter({p.id: p.paquete_ids for p in paquetes})
-    tipos: dict[UUID, set[int]] = {}
+    tipos: dict[UUID, TiposPorFecha] = {}
     try:
         for id_paquete in orden.static_order():
             paquete = por_id[id_paquete]
-            tipos[id_paquete] = set(paquete.tipo_ids).union(*(tipos[hijo] for hijo in paquete.paquete_ids))
+            incluidos = _unir_tipos(dict.fromkeys(paquete.tipo_ids), *(tipos[hijo] for hijo in paquete.paquete_ids))
+            desde = paquete.fecha_alta_desde
+            if desde is not None:
+                incluidos = {tipo: max(desde, fecha) if fecha is not None else desde for tipo, fecha in incluidos.items()}
+            tipos[id_paquete] = incluidos
     except CycleError as exc:
         raise HTTPException(422, 'Un paquete no puede contenerse a sí mismo, ni a través de otros paquetes.') from exc
     return tipos
 
 
-def _tipos_coopya(*, contar: bool = False) -> list[dict]:
+def _tipos_coopya(*, contar: bool = False, por_fecha: bool = False) -> list[dict]:
     sql = 'SELECT Id, Nombre, Activo FROM dbo.TipoOrganismos ORDER BY Nombre, Id'
     if contar:
         # Personas.Tipo identifica un solo tipo por persona en las presentaciones de CoopYa.
-        sql = '''
+        fecha_select = ', CAST(p.FechaAlta AS date) AS FechaAlta' if por_fecha else ''
+        fecha_grupo = ', CAST(p.FechaAlta AS date)' if por_fecha else ''
+        fecha_salida = ', CONVERT(char(10), p.FechaAlta, 23) AS FechaAlta' if por_fecha else ''
+        sql = f'''
             SELECT t.Id, t.Nombre, t.Activo, COALESCE(p.Personas, 0) AS Personas,
-                   COALESCE(p.NoActivos, 0) AS NoActivos
+                   COALESCE(p.NoActivos, 0) AS NoActivos{fecha_salida}
             FROM dbo.TipoOrganismos t
             LEFT JOIN (
-                SELECT p.Tipo, COUNT_BIG(DISTINCT CASE WHEN p.Estado = 1 THEN p.Id END) AS Personas,
+                SELECT p.Tipo{fecha_select}, COUNT_BIG(DISTINCT CASE WHEN p.Estado = 1 THEN p.Id END) AS Personas,
                        COUNT_BIG(DISTINCT CASE WHEN p.Estado = 1 THEN NULL ELSE p.Id END) AS NoActivos
                 FROM dbo.Personas p
                 JOIN dbo.TipoPlanesCs cs ON cs.Id = p.PlanId_CuotaSocial AND cs.Activo = 1
-                GROUP BY p.Tipo
+                GROUP BY p.Tipo{fecha_grupo}
             ) p ON p.Tipo = t.Id
             ORDER BY t.Nombre, t.Id
         '''
@@ -83,7 +115,14 @@ def _tipos_coopya(*, contar: bool = False) -> list[dict]:
             cursor = conn.cursor()
             cursor.execute(sql)
             columnas = ['id', 'nombre', 'activo'] + (['personas', 'no_activos'] if contar else [])
-            return [dict(zip(columnas, fila)) for fila in cursor]
+            if contar and por_fecha:
+                columnas.append('fecha_alta')
+            filas = [dict(zip(columnas, fila)) for fila in cursor]
+            if contar and por_fecha:
+                for fila in filas:
+                    if fila['fecha_alta'] is not None:
+                        fila['fecha_alta'] = date.fromisoformat(fila['fecha_alta'])
+            return filas
     except Exception as exc:
         logger.exception('No se pudo consultar el padrón SQL de CoopYa para proyectar cuota social')
         raise HTTPException(503, 'No se pudo consultar CoopYa SQL. Volvé a intentar.') from exc
@@ -134,23 +173,52 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
     if len(elegidos) != len(seleccionados):
         raise HTTPException(404, 'Alguno de los paquetes seleccionados ya no está disponible.')
     paquetes = _expandir(configuracion.paquetes)
-    tipos_elegidos = set().union(*(paquetes[p.id] for p in elegidos))
-    catalogo = {t['id']: t for t in _tipos_coopya(contar=True)}
-    if not tipos_elegidos.issubset(catalogo):
+    omitidos = set(req.omitir_fecha_alta_paquete_ids)
+    if not omitidos.issubset(seleccionados):
+        raise HTTPException(422, 'Elegí los paquetes antes de cambiar su filtro de alta.')
+    por_paquete = {p.id: dict.fromkeys(paquetes[p.id]) if p.id in omitidos else paquetes[p.id] for p in elegidos}
+    tipos_elegidos = _unir_tipos(*por_paquete.values())
+    por_fecha = any(fecha is not None for tipos in por_paquete.values() for fecha in tipos.values())
+    catalogo = {}
+    padron = defaultdict(list)
+    for fila in _tipos_coopya(contar=True, por_fecha=por_fecha):
+        id_tipo = fila['id']
+        catalogo[id_tipo] = {k: fila[k] for k in ('id', 'nombre', 'activo')}
+        if id_tipo in tipos_elegidos:
+            padron[id_tipo].append((fila.get('fecha_alta'), fila['personas'], fila['no_activos']))
+    if not tipos_elegidos.keys() <= catalogo.keys():
         raise HTTPException(422, 'Algunos tipos guardados ya no figuran en CoopYa. Revisá el contenido de los paquetes.')
     valor = DEFAULT_CUOTA_SOCIAL_CENTAVOS
 
-    def resumen(tipos: set[int]) -> dict[str, int]:
-        personas = sum(catalogo[tipo]['personas'] for tipo in tipos)
-        no_activos = sum(catalogo[tipo]['no_activos'] for tipo in tipos)
+    @cache
+    def contar(tipo: int, desde: date | None) -> tuple[int, int]:
+        personas = no_activos = 0
+        for fecha, activos, inactivos in padron[tipo]:
+            if desde is None or (fecha is not None and fecha >= desde):
+                personas += activos
+                no_activos += inactivos
+        return personas, no_activos
+
+    def resumen(tipos: TiposPorFecha) -> dict[str, int]:
+        personas = no_activos = 0
+        for tipo, fecha in tipos.items():
+            activos, inactivos = contar(tipo, fecha)
+            personas += activos
+            no_activos += inactivos
         return dict(tipos=len(tipos), personas=personas, no_activos=no_activos, esperado_centavos=personas * valor)
 
     return {
         'valor_centavos': valor,
         **resumen(tipos_elegidos),
-        'paquetes': [{'nombre': p.nombre, **resumen(paquetes[p.id])} for p in elegidos],
+        'paquetes': [{
+            'nombre': p.nombre,
+            **resumen(por_paquete[p.id]),
+            'fechas_alta_desde': sorted({fecha for fecha in por_paquete[p.id].values() if fecha is not None}),
+            'incluye_tipos_sin_fecha': None in por_paquete[p.id].values(),
+            'omite_fecha_alta': p.id in omitidos,
+        } for p in elegidos],
         'detalle': [
-            {**tipo, 'esperado_centavos': tipo['personas'] * valor}
-            for tipo in catalogo.values() if tipo['id'] in tipos_elegidos
+            {**tipo, 'fecha_alta_desde': tipos_elegidos[id_tipo], **resumen({id_tipo: tipos_elegidos[id_tipo]})}
+            for id_tipo, tipo in catalogo.items() if id_tipo in tipos_elegidos
         ],
     }
