@@ -64,13 +64,14 @@ def _tipos_coopya(*, contar: bool = False) -> list[dict]:
     if contar:
         # Personas.Tipo identifica un solo tipo por persona en las presentaciones de CoopYa.
         sql = '''
-            SELECT t.Id, t.Nombre, t.Activo, COALESCE(p.Personas, 0) AS Personas
+            SELECT t.Id, t.Nombre, t.Activo, COALESCE(p.Personas, 0) AS Personas,
+                   COALESCE(p.NoActivos, 0) AS NoActivos
             FROM dbo.TipoOrganismos t
             LEFT JOIN (
-                SELECT p.Tipo, COUNT_BIG(DISTINCT p.Id) AS Personas
+                SELECT p.Tipo, COUNT_BIG(DISTINCT CASE WHEN p.Estado = 1 THEN p.Id END) AS Personas,
+                       COUNT_BIG(DISTINCT CASE WHEN p.Estado = 1 THEN NULL ELSE p.Id END) AS NoActivos
                 FROM dbo.Personas p
                 JOIN dbo.TipoPlanesCs cs ON cs.Id = p.PlanId_CuotaSocial AND cs.Activo = 1
-                WHERE p.Estado = 1
                 GROUP BY p.Tipo
             ) p ON p.Tipo = t.Id
             ORDER BY t.Nombre, t.Id
@@ -81,7 +82,7 @@ def _tipos_coopya(*, contar: bool = False) -> list[dict]:
                 raise RuntimeError('La conexión a CoopYa está deshabilitada')
             cursor = conn.cursor()
             cursor.execute(sql)
-            columnas = ['id', 'nombre', 'activo'] + (['personas'] if contar else [])
+            columnas = ['id', 'nombre', 'activo'] + (['personas', 'no_activos'] if contar else [])
             return [dict(zip(columnas, fila)) for fila in cursor]
     except Exception as exc:
         logger.exception('No se pudo consultar el padrón SQL de CoopYa para proyectar cuota social')
@@ -141,7 +142,8 @@ def calcular(req: Seleccion, perfil: Perfil, db: Db):
 
     def resumen(tipos: set[int]) -> dict[str, int]:
         personas = sum(catalogo[tipo]['personas'] for tipo in tipos)
-        return dict(tipos=len(tipos), personas=personas, esperado_centavos=personas * valor)
+        no_activos = sum(catalogo[tipo]['no_activos'] for tipo in tipos)
+        return dict(tipos=len(tipos), personas=personas, no_activos=no_activos, esperado_centavos=personas * valor)
 
     return {
         'valor_centavos': valor,

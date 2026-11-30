@@ -15,11 +15,11 @@ const accionSecundaria = 'cursor-pointer border-0 bg-transparent px-2 py-2 text-
 interface Tipo { id: number; nombre: string; activo: boolean }
 interface Paquete { id: string; nombre: string; tipo_ids: number[]; paquete_ids: string[] }
 interface Configuracion { version: number; paquetes: Paquete[] }
-interface Resumen { personas: number; tipos: number; esperado_centavos: number }
+interface Resumen { personas: number; tipos: number; esperado_centavos: number; no_activos?: number }
 interface Proyeccion extends Resumen {
   valor_centavos: number;
   paquetes: (Resumen & { nombre: string })[];
-  detalle: (Tipo & { personas: number; esperado_centavos: number })[];
+  detalle: (Tipo & Omit<Resumen, 'tipos'>)[];
 }
 
 function alternar<T>(elementos: T[], valor: T): T[] {
@@ -29,8 +29,16 @@ function alternar<T>(elementos: T[], valor: T): T[] {
 const columnas: Columna[] = [
   { key: 'nombre', titulo: 'Tipo de préstamo' },
   { key: 'personas', titulo: 'Personas', tipo: 'numero' },
+  { key: 'no_activos', titulo: 'No activos descartados', tipo: 'numero' },
   { key: 'esperado_centavos', titulo: 'Cobranza esperada', tipo: 'dinero' },
 ];
+
+function NoActivos({ cantidad }: { cantidad?: number }) {
+  if (cantidad === undefined) return null;
+  return <span className="inline-flex rounded-md bg-red-50 px-2 py-1 text-sm font-semibold text-red-800 tabular-nums">
+    {numero(cantidad)} {cantidad === 1 ? 'no activo descartado' : 'no activos descartados'}
+  </span>;
+}
 
 export function ProyeccionCuotaSocialPanel() {
   const [config, setConfig] = useState<Configuracion | null>(null);
@@ -146,21 +154,23 @@ export function ProyeccionCuotaSocialPanel() {
     const { datos, fecha } = resultado;
     const reporte: Reporte = {
       titulo: 'Proyección de cuotas sociales', columnas,
-      filas: datos.detalle.map(({ nombre, personas, esperado_centavos }) => ({ nombre, personas, esperado_centavos })),
+      filas: datos.detalle.map(({ nombre, personas, esperado_centavos, no_activos }) => ({ nombre, personas, esperado_centavos, no_activos: no_activos ?? null })),
       resumen: [
         { titulo: 'Personas únicas', valor: datos.personas },
+        ...(datos.no_activos === undefined ? [] : [{ titulo: 'No activos descartados', valor: datos.no_activos }]),
         { titulo: 'Cuota por persona', valor: datos.valor_centavos, dinero: true },
         { titulo: 'Cobranza esperada', valor: datos.esperado_centavos, dinero: true },
       ],
       notas: [
         'Personas activas de los tipos seleccionados con plan vigente de cuota social en CoopYa SQL.',
+        'No activos descartados son las personas con plan vigente excluidas por su estado en CoopYa.',
         'Los subtotales de paquetes se pueden superponer. El total general cuenta a cada persona una vez.',
       ],
       advertencias: [],
       anexos: [{
         titulo: 'Por paquete',
         columnas: [{ key: 'nombre', titulo: 'Paquete' }, { key: 'tipos', titulo: 'Tipos', tipo: 'numero' }, ...columnas.slice(1)],
-        filas: datos.paquetes.map(p => ({ ...p })),
+        filas: datos.paquetes.map(p => ({ ...p, no_activos: p.no_activos ?? null })),
       }],
     };
     try {
@@ -252,6 +262,7 @@ export function ProyeccionCuotaSocialPanel() {
           <h3 id="resultado-proyeccion">Cobranza esperada</h3>
           <strong className="text-2xl tabular-nums">{formatMoney(resultado.datos.esperado_centavos)}</strong>
           <p>{numero(resultado.datos.personas)} personas únicas × {formatMoney(resultado.datos.valor_centavos)} · {numero(resultado.datos.tipos)} tipos</p>
+          <div className="mt-2"><NoActivos cantidad={resultado.datos.no_activos} /></div>
         </div>
         <button type="button" className="reportes-excel" disabled={!!ocupado} onClick={() => void exportar()}>{ocupado === 'exportando' ? 'Preparando Excel…' : 'Descargar Excel (.xlsx)'}</button>
       </div>
@@ -259,8 +270,11 @@ export function ProyeccionCuotaSocialPanel() {
         <p className="px-5 pb-3">Los paquetes pueden compartir tipos. Cada persona se cuenta una vez en el total general.</p>
         <div className="reportes-tabla" tabIndex={0} aria-label="Subtotales por paquete">
           <table>
-            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">Cobranza esperada</th></tr></thead>
-            <tbody>{resultado.datos.paquetes.map(p => <tr key={p.nombre}><td>{p.nombre}</td><td>{numero(p.tipos)}</td><td>{numero(p.personas)}</td><td>{formatMoney(p.esperado_centavos)}</td></tr>)}</tbody>
+            <thead><tr><th scope="col">Paquete</th><th scope="col">Tipos</th><th scope="col">Personas</th><th scope="col">No activos</th><th scope="col">Cobranza esperada</th></tr></thead>
+            <tbody>{resultado.datos.paquetes.map(p => <tr key={p.nombre}>
+              <td>{p.nombre}</td><td>{numero(p.tipos)}</td><td>{numero(p.personas)}</td>
+              <td><NoActivos cantidad={p.no_activos} /></td><td>{formatMoney(p.esperado_centavos)}</td>
+            </tr>)}</tbody>
           </table>
         </div>
       </>}
@@ -269,7 +283,10 @@ export function ProyeccionCuotaSocialPanel() {
         <div className="reportes-tabla" tabIndex={0} aria-label="Desglose por tipo de préstamo">
           <table>
             <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}</tr></thead>
-            <tbody>{resultado.datos.detalle.map(t => <tr key={t.id}><td>{t.nombre}</td><td>{numero(t.personas)}</td><td>{formatMoney(t.esperado_centavos)}</td></tr>)}</tbody>
+            <tbody>{resultado.datos.detalle.map(t => <tr key={t.id}>
+              <td>{t.nombre}</td><td>{numero(t.personas)}</td><td>{t.no_activos === undefined ? '—' : numero(t.no_activos)}</td>
+              <td>{formatMoney(t.esperado_centavos)}</td>
+            </tr>)}</tbody>
           </table>
         </div>
       </details>

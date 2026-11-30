@@ -30,8 +30,8 @@ def app(monkeypatch):
     def tipos(*, contar=False):
         catalogo = [{'id': 2, 'nombre': 'ANSES', 'activo': True}, {'id': 3, 'nombre': 'BAPRO', 'activo': True}]
         if contar:
-            for t, personas in zip(catalogo, (10, 4)):
-                t['personas'] = personas
+            for t, (personas, no_activos) in zip(catalogo, ((10, 3), (4, 2))):
+                t.update(personas=personas, no_activos=no_activos)
         return catalogo
 
     monkeypatch.setattr(proyeccion, '_tipos_coopya', tipos)
@@ -66,9 +66,12 @@ def test_paquetes_privados_con_anidacion_y_total_sin_duplicar(app):
     seleccion = {'version': version, 'paquete_ids': [base['id'], general['id']]}
     resultado = http.post(URL + '/calcular', json=seleccion).json()
     assert resultado['personas'] == 14
+    assert resultado['no_activos'] == 5
     assert resultado['esperado_centavos'] == 7_700_000
     assert [p['personas'] for p in resultado['paquetes']] == [14, 10]
+    assert [p['no_activos'] for p in resultado['paquetes']] == [5, 3]
     assert [t['personas'] for t in resultado['detalle']] == [10, 4]
+    assert [t['no_activos'] for t in resultado['detalle']] == [3, 2]
 
     base['nombre'] = 'ANSES'
     assert http.put(URL + '/paquetes', json={**payload, 'version': version}).json()['version'] > version
