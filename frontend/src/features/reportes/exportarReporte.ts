@@ -1,4 +1,5 @@
 import type { Workbook } from 'exceljs';
+import { fechaArgentina } from './reportes.ts';
 import type { FiltrosReporte, Reporte, TablaReporte } from './reportes';
 
 export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReporte, generado: string) {
@@ -11,7 +12,9 @@ export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReport
   resumen.addRow([reporte.titulo]);
   const todoPeriodo = filtros.tipo === 'otorgados' && filtros.todoPeriodo === true;
   const esPersonas = filtros.tipo === 'padron' || filtros.tipo === 'personas-inactivas';
-  if (!esPersonas) {
+  const esProyeccion = filtros.tipo === 'proyeccion-cuota-social';
+  if (esProyeccion) resumen.addRow(['Paquetes seleccionados', filtros.buscar]);
+  else if (!esPersonas) {
   resumen.addRow(['Desde', todoPeriodo ? 'Todo el historial' : filtros.desde]);
   resumen.addRow(['Hasta', todoPeriodo ? 'Sin límite de fecha' : filtros.hasta]);
   resumen.addRow(['Búsqueda', filtros.buscar || 'Toda la cartera']);
@@ -42,7 +45,9 @@ export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReport
   if (filtros.tipo === 'condiciones') resumen.addRow(['Plazo (meses)', filtros.plazo ? Number(filtros.plazo) : 'Todos']);
   resumen.addRow(['Generado (Buenos Aires)', new Date(generado).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })]);
   const fuente =
-    esPersonas
+    esProyeccion
+      ? 'CoopYa SQL: dbo.Personas, dbo.TipoOrganismos y dbo.TipoPlanesCs.'
+      : esPersonas
       ? 'CoopYa SQL: dbo.Personas y dbo.TipoEstados.'
       : filtros.tipo === 'caida' && filtros.conceptoCaida === 'CUOTA_SOCIAL'
       ? 'API /api/v1/cuotas-sociales/periodos (períodos reales sin proyección futura).'
@@ -69,7 +74,8 @@ export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReport
 
 export async function descargarReporte(reporte: Reporte, filtros: FiltrosReporte, generado: string) {
   const libro = await crearLibroReporte(reporte, filtros, generado);
-  await descargarLibroExcel(libro, `reporte-${filtros.tipo}-${filtros.desde}-${filtros.hasta}.xlsx`);
+  const periodo = filtros.tipo === 'proyeccion-cuota-social' ? fechaArgentina(generado) : `${filtros.desde}-${filtros.hasta}`;
+  await descargarLibroExcel(libro, `reporte-${filtros.tipo}-${periodo}.xlsx`);
 }
 
 /** Descarga un libro XLSX, compartido por reportes y simulaciones. */

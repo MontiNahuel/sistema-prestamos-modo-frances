@@ -22,6 +22,7 @@ import { PrestamoDetalleModal } from '../../components/prestamos/PrestamoDetalle
 import { PadronGestion } from './PadronGestion';
 import './reportes.css';
 import { RevisarCobradosPanel } from './RevisarCobradosPanel';
+import { ProyeccionCuotaSocialPanel } from './ProyeccionCuotaSocialPanel';
 
 function mostrar(valor: Valor | undefined, columna: Columna): string {
   if (valor === null || valor === undefined)
@@ -328,15 +329,15 @@ export function ReportesPanel({
   const conceptoCaida = filtros.conceptoCaida ?? 'PRESTAMO';
   const esSoloCuotaSocialCaida = filtros.tipo === 'caida' && conceptoCaida === 'CUOTA_SOCIAL';
   const paginas = Math.max(1, Math.ceil((reporte?.filas.length ?? 0) / 50));
-  if (filtros.tipo === 'revisar-cobrados') return (
-    <section className="reportes" aria-labelledby="revisar-cobrados-titulo">
-      <h2 id="revisar-cobrados-titulo">Reportes de seguimiento y control</h2>
+  if (filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'proyeccion-cuota-social') return (
+    <section className="reportes" aria-labelledby="reportes-titulo">
+      <h2 id="reportes-titulo">Reportes de seguimiento y control</h2>
       <label className="reportes-selector">Tipo de reporte
         <select aria-label="Tipo de reporte" value={filtros.tipo} onChange={e => cambiar({ tipo: e.target.value as TipoReporte })}>
           {TIPOS_REPORTE.map((t, i) => <option key={t.id} value={t.id}>{`0${i + 1} · ${t.titulo}`}</option>)}
         </select>
       </label>
-      <RevisarCobradosPanel />
+      {filtros.tipo === 'revisar-cobrados' ? <RevisarCobradosPanel /> : <ProyeccionCuotaSocialPanel />}
     </section>
   );
   return (

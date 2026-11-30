@@ -14,6 +14,7 @@ from app.core.database import Base
 import app.features.socios.model
 import app.features.prestamos.model
 import app.features.cuotas_sociales.model
+import app.features.cuotas_sociales.proyeccion_model
 import app.features.motores.model
 import app.features.lineas.model
 import app.features.auditoria.model
