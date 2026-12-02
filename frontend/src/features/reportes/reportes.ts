@@ -44,7 +44,7 @@ export const TIPOS_REPORTE: { id: TipoReporte; titulo: string; descripcion: stri
   { id: 'cobranzas', titulo: 'Cobranzas aplicadas', descripcion: 'Pagos registrados y su imputación a las cuotas.' },
   { id: 'revisar-cobrados', titulo: 'Revisar cobrados · Oracle histórico', descripcion: 'Cobros confirmados por período, fechas, tipo de préstamo y lista, con agregaciones.' },
   { id: 'condiciones', titulo: 'Condiciones del préstamo', descripcion: 'Capital, tasas, cuotas, intereses, IVA y costo financiero.' },
-  { id: 'personas-inactivas', titulo: 'Personas no activas', descripcion: 'Personas inactivas en SQL, con las altas más recientes primero.' },
+  { id: 'personas-inactivas', titulo: 'Personas inactivas', descripcion: 'Personas de la base NUEVA, con las altas más recientes primero.' },
   { id: 'proyeccion-cuota-social', titulo: 'Proyección de cuotas sociales', descripcion: 'Cobranza esperada por paquetes de tipos de préstamo.' },
 ];
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { construirReporte, CONCEPTOS_CAIDA, hoyArgentina, TIPOS_REPORTE } from './reportes';
 import type {
   Columna,
@@ -12,8 +12,13 @@ import type {
 } from './reportes';
 import { cargarCartera, cargarCuotasSocialesPeriodo } from './reportesApi';
 import { descargarReporte } from './exportarReporte';
-import { construirReportePersonasInactivas } from './personasInactivas';
-import type { PersonaInactivaSQL } from './personasInactivas';
+import {
+  construirReportePersonasInactivas,
+  FILTROS_PERSONAS_INACTIVAS_VACIOS,
+  obtenerEstadosPersonasInactivas,
+  RANGOS_PERSONAS_INACTIVAS
+} from './personasInactivas';
+import type { FiltrosPersonasInactivas, PersonaInactivaSQL } from './personasInactivas';
 import { formatMoney, formatPct } from '../../utils/formatters';
 import { apiClient } from '../../services/api/client';
 import type { CuotaSocialReporteItem } from '../../types/cuotaSocial';
@@ -142,6 +147,7 @@ export function ReportesPanel({
     numeroCuota: '',
     todoPeriodo: true
   });
+  const [filtrosInactivas, setFiltrosInactivas] = useState(FILTROS_PERSONAS_INACTIVAS_VACIOS);
   const filtrosIniciales = useRef(filtros);
   const [resultado, setResultado] = useState<{
     reporte: Reporte;
@@ -168,9 +174,20 @@ export function ReportesPanel({
     setCargandoDetalle(null);
     setPrestamoSeleccionado(null);
     setCargando(false);
-    setFiltros((f) => ({ ...f, ...cambios }));
+    const siguientes = { ...filtros, ...cambios };
+    if (cambios.tipo === 'personas-inactivas') {
+      siguientes.buscar = '';
+      setFiltrosInactivas(FILTROS_PERSONAS_INACTIVAS_VACIOS);
+    }
+    setFiltros(siguientes);
     setResultado(null);
     setError('');
+    setPagina(1);
+    if (cambios.tipo === 'personas-inactivas') void consultar(siguientes);
+  }
+
+  function cambiarFiltrosInactivas(cambios: Partial<FiltrosPersonasInactivas>) {
+    setFiltrosInactivas((previos) => ({ ...previos, ...cambios }));
     setPagina(1);
   }
 
@@ -203,7 +220,7 @@ export function ReportesPanel({
       if (consulta.tipo === 'personas-inactivas') {
         const personas = await apiClient<PersonaInactivaSQL[]>('/api/v1/personas/no-activas', { signal: control.signal });
         if (control.signal.aborted) return;
-        setResultado({ reporte: construirReportePersonasInactivas(personas, consulta.buscar), filtros: { ...consulta }, generado: new Date().toISOString(), cartera: [], cuotasSociales: [] });
+        setResultado({ reporte: construirReportePersonasInactivas(personas, ''), filtros: { ...consulta }, generado: new Date().toISOString(), cartera: [], cuotasSociales: [] });
         return;
       }
       if (consulta.tipo === 'padron') {
@@ -306,13 +323,13 @@ export function ReportesPanel({
   }
 
   async function exportar() {
-    if (!resultado) return;
+    if (!resultado || !reporte) return;
     setExportando(true);
     setError('');
     try {
       await descargarReporte(
-        resultado.reporte,
-        resultado.filtros,
+        reporte,
+        esPersonasInactivas ? { ...resultado.filtros, buscar: filtros.buscar.trim() } : resultado.filtros,
         resultado.generado
       );
     } catch {
@@ -322,8 +339,22 @@ export function ReportesPanel({
     }
   }
 
-  const reporte = resultado?.reporte;
-  const esPersonas = filtros.tipo === 'padron' || filtros.tipo === 'personas-inactivas';
+  const esPersonasInactivas = filtros.tipo === 'personas-inactivas';
+  const busquedaInactivas = esPersonasInactivas ? filtros.buscar.trim() : '';
+  const tieneFiltrosInactivas = Boolean(busquedaInactivas || Object.values(filtrosInactivas).some(Boolean));
+  const rangosInvalidos = RANGOS_PERSONAS_INACTIVAS.filter(({ desde, hasta }) =>
+    filtrosInactivas[desde] && filtrosInactivas[hasta] && filtrosInactivas[desde] > filtrosInactivas[hasta]
+  );
+  const estadosInactivas = useMemo(() => resultado?.filtros.tipo === 'personas-inactivas'
+    ? obtenerEstadosPersonasInactivas(resultado.reporte.filas)
+    : [], [resultado]);
+  const reporte = useMemo(() => {
+    if (resultado?.filtros.tipo === 'personas-inactivas' && tieneFiltrosInactivas) {
+      return construirReportePersonasInactivas(resultado.reporte.filas, busquedaInactivas, filtrosInactivas);
+    }
+    return resultado?.reporte;
+  }, [resultado, busquedaInactivas, tieneFiltrosInactivas, filtrosInactivas]);
+  const esPersonas = filtros.tipo === 'padron' || esPersonasInactivas;
   const otorgados = filtros.tipo === 'otorgados';
   const todoPeriodo = otorgados && filtros.todoPeriodo === true;
   const conceptoCaida = filtros.conceptoCaida ?? 'PRESTAMO';
@@ -458,14 +489,69 @@ export function ReportesPanel({
         </label>
         </>}
         <label className="reportes-busqueda">
-          {esPersonas ? 'Persona, documento o N° socio' : 'Asociado o préstamo'}
+          {esPersonasInactivas ? 'Buscar personas' : esPersonas ? 'Persona, documento o N° socio' : 'Asociado o préstamo'}
           <input
             type="search"
-            placeholder="Nombre, documento o ID…"
+            placeholder={esPersonasInactivas ? 'Nombre, DNI, CUIL o N° socio…' : 'Nombre, documento o ID…'}
             value={filtros.buscar}
-            onChange={(e) => cambiar({ buscar: e.target.value })}
+            onChange={(e) => {
+              const buscar = e.target.value;
+              if (esPersonasInactivas) {
+                setFiltros((f) => ({ ...f, buscar }));
+                setPagina(1);
+              } else cambiar({ buscar });
+            }}
           />
         </label>
+        {esPersonasInactivas && <>
+          <small id="personas-inactivas-filtros-ayuda" className="basis-full text-sm text-slate-600">
+            Todos los filtros son opcionales. En cada rango podés usar solo «Fecha desde», solo «Fecha hasta» o ambas.
+          </small>
+          <label>
+            Estado de la persona
+            <select value={filtrosInactivas.estado} onChange={(e) => cambiarFiltrosInactivas({ estado: e.target.value })} disabled={!resultado}>
+              <option value="">Todos los estados</option>
+              {filtrosInactivas.estado && !estadosInactivas.some(([valor]) => valor === filtrosInactivas.estado) && (
+                <option value={filtrosInactivas.estado}>Estado sin registros</option>
+              )}
+              {estadosInactivas.map(([valor, titulo]) => <option key={valor} value={valor}>{titulo}</option>)}
+            </select>
+          </label>
+          {RANGOS_PERSONAS_INACTIVAS.map((rango) => {
+            const invalido = rangosInvalidos.includes(rango);
+            return (
+              <fieldset key={rango.campo} className="min-w-0 flex-[1_1_290px]" aria-describedby="personas-inactivas-filtros-ayuda">
+                <legend className="mb-1 text-sm font-semibold">{rango.titulo}</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {([['Desde', rango.desde], ['Hasta', rango.hasta]] as const).map(([limite, campo]) => (
+                    <label key={campo}>
+                      Fecha {limite.toLowerCase()}
+                      <input
+                        type="date"
+                        aria-label={`${rango.titulo} ${limite.toLowerCase()}`}
+                        aria-invalid={invalido || undefined}
+                        aria-describedby={invalido ? 'personas-inactivas-fechas-error' : undefined}
+                        value={filtrosInactivas[campo]}
+                        onChange={(e) => cambiarFiltrosInactivas({ [campo]: e.target.value })}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            );
+          })}
+          <button
+            type="button"
+            className="cursor-pointer rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            disabled={!tieneFiltrosInactivas}
+            onClick={() => {
+              setFiltros((previos) => ({ ...previos, buscar: '' }));
+              cambiarFiltrosInactivas(FILTROS_PERSONAS_INACTIVAS_VACIOS);
+            }}
+          >
+            Limpiar filtros
+          </button>
+        </>}
         {!esPersonas && !esSoloCuotaSocialCaida && <label>
           N° préstamo
           <input
@@ -561,15 +647,19 @@ export function ReportesPanel({
           </label>
         )}
         <button className="reportes-primario ml-auto" type="submit" disabled={cargando}>
-          {cargando ? 'Consultando…' : 'Consultar reporte'}
+          {cargando ? 'Consultando…' : esPersonasInactivas && resultado ? 'Actualizar listado' : 'Consultar reporte'}
         </button>
       </form>
       {filtros.tipo === 'padron' && <PadronGestion onActualizado={() => void consultar(filtros)} />}
-      {filtros.tipo === 'personas-inactivas' && (
+      {esPersonasInactivas && (
         <p className="reportes-ayuda">
-          Todas las personas no activas en SQL, con las altas más recientes primero.
-          El Excel incluye todos los registros y campos del resultado.
+          Base NUEVA · Altas más recientes primero. El Excel incluye todos los resultados que coinciden con los filtros.
         </p>
+      )}
+      {esPersonasInactivas && rangosInvalidos.length > 0 && (
+        <div id="personas-inactivas-fechas-error" className="reportes-error" role="alert">
+          Revisá los rangos ({rangosInvalidos.map(({ titulo }) => titulo.toLowerCase()).join(' y ')}). La fecha «Desde» debe ser anterior o igual a «Hasta».
+        </div>
       )}
       {otorgados && (
         <p className="reportes-ayuda">
@@ -593,8 +683,8 @@ export function ReportesPanel({
       )}
       {cargando && (
         <div className="reportes-vacio" role="status">
-          {filtros.tipo === 'personas-inactivas'
-            ? 'Consultando personas no activas en SQL…'
+          {esPersonasInactivas
+            ? 'Consultando personas inactivas en la base NUEVA…'
             : filtros.tipo === 'padron'
             ? 'Consultando el padrón…'
             : esSoloCuotaSocialCaida
@@ -607,7 +697,7 @@ export function ReportesPanel({
           {esPersonas ? 'Presioná “Consultar reporte” para recuperar las personas de SQL.' : 'Elegí el reporte y el período, y presioná “Consultar reporte”.'}
         </div>
       )}
-      {!cargando && reporte && resultado && (
+      {!cargando && reporte && resultado && (!esPersonasInactivas || rangosInvalidos.length === 0) && (
         <>
           {reporte.advertencias.map((mensaje) => (
             <div key={mensaje} role="status" className="reportes-advertencia">
@@ -630,8 +720,8 @@ export function ReportesPanel({
             <div className="reportes-barra">
               <div>
                 <h3>{reporte.titulo}</h3>
-                <p>
-                  {reporte.filas.length.toLocaleString('es-AR')} registros ·
+                <p aria-live={esPersonasInactivas ? 'polite' : undefined}>
+                  {reporte.filas.length.toLocaleString('es-AR')} {reporte.filas.length === 1 ? 'registro' : 'registros'} ·
                   Generado el{' '}
                   {new Date(resultado.generado).toLocaleString('es-AR', {
                     timeZone: 'America/Argentina/Buenos_Aires'

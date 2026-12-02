@@ -24,14 +24,14 @@ import re
 router = APIRouter(prefix="/personas", tags=["Personas"])
 
 
-@router.get('/no-activas', summary='Personas no activas, altas más recientes primero')
+@router.get('/no-activas', summary='Personas inactivas, altas más recientes primero')
 def consultar_no_activas(usuario: str = Depends(operador)):
     """Consulta todas las personas inactivas en SQL, sin modificar sus datos."""
     from app.features.personas.reportes import consultar_personas_inactivas
     try:
         return consultar_personas_inactivas()
     except Exception:
-        raise HTTPException(503, 'No se pudieron consultar las personas no activas en CoopYa. Reintentá la consulta.') from None
+        raise HTTPException(503, 'No se pudieron consultar las personas inactivas en CoopYa. Reintentá la consulta.') from None
 
 
 class CambioPadron(BaseModel):

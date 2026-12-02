@@ -41,7 +41,7 @@ export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReport
       resumen.addRow(['Cuota filtrada', descCuota]);
     }
   }
-  } else resumen.addRow(['Búsqueda', filtros.buscar || 'Todos los socios']);
+  } else resumen.addRow(['Búsqueda', filtros.buscar || (filtros.tipo === 'personas-inactivas' ? 'Todas las personas inactivas' : 'Todos los socios')]);
   if (filtros.tipo === 'condiciones') resumen.addRow(['Plazo (meses)', filtros.plazo ? Number(filtros.plazo) : 'Todos']);
   resumen.addRow(['Generado (Buenos Aires)', new Date(generado).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })]);
   const fuente =
@@ -74,7 +74,8 @@ export async function crearLibroReporte(reporte: Reporte, filtros: FiltrosReport
 
 export async function descargarReporte(reporte: Reporte, filtros: FiltrosReporte, generado: string) {
   const libro = await crearLibroReporte(reporte, filtros, generado);
-  const periodo = filtros.tipo === 'proyeccion-cuota-social' ? fechaArgentina(generado) : `${filtros.desde}-${filtros.hasta}`;
+  const sinPeriodo = filtros.tipo === 'proyeccion-cuota-social' || filtros.tipo === 'personas-inactivas';
+  const periodo = sinPeriodo ? fechaArgentina(generado) : `${filtros.desde}-${filtros.hasta}`;
   await descargarLibroExcel(libro, `reporte-${filtros.tipo}-${periodo}.xlsx`);
 }
 

@@ -352,7 +352,7 @@ test('caída: soporta concepto Cuota Social y Préstamo y Cuota Social sin proye
 test('personas inactivas: búsqueda, orden SQL y Excel completo con fechas y pesos', async () => {
   const { construirReportePersonasInactivas } = await import('../src/features/reportes/personasInactivas.ts');
   const personas = Array.from({length: 125}, (_, i) => ({
-    Id: 125-i, NroSocio: 500+i, Apellido: 'Prueba', Nombre: `Persona ${i}`,
+    Id: 125-i, NroSocio: 500+i, Apellido: 'Pruéba', Nombre: `Persona ${i}`,
     NumeroDoc: '00123456', Cuil: '20001234569', Estado: 2, EstadoNombre: 'Inactivo',
     FechaAlta: '2026-11-25T14:35:12', FechaBaja: null, Mail: 'persona@example.com',
     CapitalSocial: 125.37, Remuneracion: 12345.67, Observaciones: '=1+1', CampoNuevo: 'Dato SQL',
@@ -363,6 +363,10 @@ test('personas inactivas: búsqueda, orden SQL y Excel completo con fechas y pes
   assert.equal(reporte.filas[124].Id, 1);
   assert.equal(construirReportePersonasInactivas(personas, '00123456').filas.length, 125);
   assert.equal(construirReportePersonasInactivas(personas, ' NO EXISTE ').filas.length, 0);
+  const filtrado = construirReportePersonasInactivas(personas, ' persona 124  PRUEBA ');
+  assert.deepEqual(filtrado.filas.map(persona => persona.Id), [1]);
+  const libroFiltrado = await crearLibroReporte(filtrado, { ...filtros('personas-inactivas'), buscar: 'persona 124 PRUEBA' }, '2026-11-25T18:00:00Z');
+  assert.equal(libroFiltrado.getWorksheet('Detalle').rowCount, 2);
   const libro = await crearLibroReporte(reporte, filtros('personas-inactivas'), '2026-11-25T18:00:00Z');
   const reabierto = new ExcelJS.Workbook();
   await reabierto.xlsx.load(await libro.xlsx.writeBuffer());
@@ -381,4 +385,37 @@ test('personas inactivas: búsqueda, orden SQL y Excel completo con fechas y pes
   reabierto.getWorksheet('Resumen').eachRow(row => etiquetas.push(row.getCell(1).value));
   assert.ok(!etiquetas.includes('Estado préstamo'));
   assert.ok(!etiquetas.includes('Desde'));
+});
+
+test('personas inactivas: combina estado, fechas inclusivas y búsqueda al exportar', async () => {
+  const {
+    construirReportePersonasInactivas,
+    FILTROS_PERSONAS_INACTIVAS_VACIOS: vacios,
+    obtenerEstadosPersonasInactivas,
+  } = await import('../src/features/reportes/personasInactivas.ts');
+  const personas = [
+    { Id: 4, Apellido: 'Pérez', Estado: 3, EstadoNombre: 'Baja', FechaAlta: '2026-11-10T23:59:59', FechaBaja: '2026-11-30T23:59:59' },
+    { Id: 3, Apellido: 'Pérez', Estado: 3, EstadoNombre: 'Baja', FechaAlta: '2026-11-10T00:00:00', FechaBaja: null },
+    { Id: 2, Apellido: 'Pérez', Estado: null, EstadoNombre: null, FechaAlta: '2026-11-09T23:59:59', FechaBaja: '2026-11-30T00:00:00' },
+    { Id: 1, Apellido: 'López', Estado: 99, EstadoNombre: null, FechaAlta: null, FechaBaja: '2026-11-30T00:00:00' },
+  ];
+  assert.deepEqual(obtenerEstadosPersonasInactivas(personas), [['3', 'Baja'], ['99', 'Estado 99'], ['sin-estado', 'Sin estado asignado']]);
+  const ids = (f) => construirReportePersonasInactivas(personas, '', { ...vacios, ...f }).filas.map(p => p.Id);
+  assert.deepEqual(ids({}), [4, 3, 2, 1]);
+  assert.deepEqual(ids({ estado: 'sin-estado' }), [2]);
+  assert.deepEqual(ids({ altaDesde: '2026-11-10' }), [4, 3]);
+  assert.deepEqual(ids({ altaHasta: '2026-11-09' }), [2]);
+  assert.deepEqual(ids({ bajaDesde: '2026-11-30' }), [4, 2, 1]);
+  assert.deepEqual(ids({ bajaHasta: '2026-11-30' }), [4, 2, 1]);
+  assert.deepEqual(ids({ altaDesde: '2026-11-11', altaHasta: '2026-11-10' }), []);
+  const reporte = construirReportePersonasInactivas(personas, 'perez', {
+    estado: '3', altaDesde: '2026-11-10', altaHasta: '2026-11-10', bajaDesde: '2026-11-30', bajaHasta: '2026-11-30',
+  });
+  assert.deepEqual(reporte.filas.map(p => p.Id), [4]);
+  const libro = await crearLibroReporte(reporte, { ...filtros('personas-inactivas'), buscar: 'perez' }, '2026-11-30T18:00:00Z');
+  assert.equal(libro.getWorksheet('Detalle').rowCount, 2);
+  assert.equal(libro.getWorksheet('Detalle').getCell('A2').value, 4);
+  const resumen = libro.getWorksheet('Resumen').getColumn(2).values;
+  assert.ok(resumen.some(v => String(v).includes('Estado seleccionado: Baja')));
+  assert.ok(resumen.some(v => String(v).includes('Fecha de baja: desde 2026-11-30 hasta 2026-11-30')));
 });

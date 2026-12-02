@@ -8,15 +8,13 @@ def consultar_personas_inactivas():
         if conn is None:
             raise RuntimeError('Conexión deshabilitada')
         cursor = conn.cursor()
-        # El estado pertenece a la persona. Activo en TipoEstados habilita
-        # el catálogo y no indica si el socio está activo o inactivo.
+        # Cuota Social también considera activo únicamente el estado 1.
         cursor.execute("""
             SELECT p.*, e.Nombre AS EstadoNombre
             FROM dbo.Personas p
-            INNER JOIN dbo.TipoEstados e ON e.Id = p.Estado
-            WHERE LTRIM(RTRIM(e.Nombre)) COLLATE Latin1_General_CI_AI
-                IN (?, ?)
+            LEFT JOIN dbo.TipoEstados e ON e.Id = p.Estado
+            WHERE p.Estado <> 1 OR p.Estado IS NULL
             ORDER BY p.FechaAlta DESC, p.Id DESC
-        """, ('Inactivo', 'No Activo'))
+        """)
         columnas = [col[0] for col in cursor.description]
         return [dict(zip(columnas, fila)) for fila in cursor]

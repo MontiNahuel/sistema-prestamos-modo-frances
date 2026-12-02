@@ -1,6 +1,7 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
+import sqlite3
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from app.features.personas.controller import router
@@ -12,15 +13,20 @@ def test_reporte_sin_limite_con_estado_persona_y_orden_sql(monkeypatch):
     class Cursor:
         description = [('Id',), ('EstadoNombre',), ('FechaAlta',), ('CapitalSocial',)]
 
-        def execute(self, sql, params):
-            assert 'JOIN dbo.TipoEstados' in sql
-            assert 'e.Id = p.Estado' in sql
-            assert 'ORDER BY p.FechaAlta DESC, p.Id DESC' in sql
-            assert 'TOP ' not in sql and 'OFFSET' not in sql
-            assert params == ('Inactivo', 'No Activo')
+        def execute(self, sql):
+            with closing(sqlite3.connect(':memory:')) as db:
+                db.execute("ATTACH DATABASE ':memory:' AS dbo")
+                db.execute('CREATE TABLE dbo.Personas (Id INTEGER, Estado INTEGER, FechaAlta TEXT)')
+                db.execute('CREATE TABLE dbo.TipoEstados (Id INTEGER, Nombre TEXT)')
+                db.executemany('INSERT INTO dbo.TipoEstados VALUES (?, ?)', [(1, 'Activo'), (2, 'Inactivo'), (3, 'Baja')])
+                db.executemany('INSERT INTO dbo.Personas VALUES (?, ?, ?)', [
+                    (i, {0: 2, 1: 3, 2: None, 3: 99}[i % 4], '2026-11-25') for i in range(1, 126)
+                ] + [(126, 1, '2026-11-26'), (127, 2, '2026-11-24')])
+                self.rows = db.execute(sql).fetchall()
 
         def __iter__(self):
-            return iter([(i, 'Inactivo', datetime(2026, 11, 25, 10, 30), Decimal('12.34')) for i in range(125, 0, -1)])
+            return ((i, estado, datetime.fromisoformat(fecha + 'T10:30:00'), Decimal('12.34'))
+                    for i, _, fecha, estado in self.rows)
 
     @contextmanager
     def connection():
@@ -36,8 +42,8 @@ def test_reporte_sin_limite_con_estado_persona_y_orden_sql(monkeypatch):
     response = TestClient(app).get('/api/v1/personas/no-activas')
     assert response.status_code == 200
     rows = response.json()
-    assert len(rows) == 125
-    assert rows[0]['Id'] == 125 and rows[-1]['Id'] == 1
+    assert [row['Id'] for row in rows] == [*range(125, 0, -1), 127]
+    assert {row['EstadoNombre'] for row in rows} == {'Inactivo', 'Baja', None}
     assert rows[0]['FechaAlta'] == '2026-11-25T10:30:00'
     assert rows[0]['CapitalSocial'] == 12.34
 
