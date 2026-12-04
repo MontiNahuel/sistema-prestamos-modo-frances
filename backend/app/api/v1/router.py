@@ -14,6 +14,7 @@ from app.features.cuotas_sociales.controller import router as cuotas_sociales_ro
 from app.features.reportes_extra.controller import router as reportes_extra_router
 from app.features.revisar_cobrados.controller import router as revisar_cobrados_router
 from app.features.cuotas_sociales.proyeccion import router as proyeccion_cuota_social_router
+from app.features.filtros_masivos.controller import router as filtros_masivos_router
 
 router = APIRouter()
 
@@ -32,3 +33,4 @@ router.include_router(cuotas_sociales_router)
 router.include_router(reportes_extra_router)
 router.include_router(revisar_cobrados_router)
 router.include_router(proyeccion_cuota_social_router)
+router.include_router(filtros_masivos_router)

@@ -1,6 +1,17 @@
 """Controlador HTTP para Reportes Extra sobre la base historica Oracle."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+
+from app.features.reportes_extra.amsesa_personas_schemas import (
+    AmsesaBuscarPersonasRequest,
+    AmsesaBuscarPersonasResponse,
+    ModoBusquedaAmsesa,
+    ParsearExcelAmsesaResponse,
+)
+from app.features.reportes_extra.amsesa_personas_service import (
+    AmsesaPersonasService,
+    parsear_archivo_amsesa,
+)
 
 from app.features.reportes_extra.catalinas_cartera_service import CatalinasCarteraService
 from app.features.reportes_extra.catalinas_conciliacion_service import (
@@ -57,6 +68,11 @@ def get_catalinas_lotes_service() -> CatalinasLotesService:
     return CatalinasLotesService()
 
 
+def get_amsesa_personas_service() -> AmsesaPersonasService:
+    """Instancia el servicio del Reporte 06 (Busqueda Amsesa en prestaprod.persona)."""
+    return AmsesaPersonasService()
+
+
 @router.post("/catalinas-cobros", response_model=ReporteExtraCatalinasResponse)
 def consultar_cobros_catalinas(
     req: ReporteExtraCatalinasRequest,
@@ -109,3 +125,28 @@ def obtener_detalle_lote_huarpes(
 ) -> CatalinasLoteDetalleResponse:
     """Obtiene el detalle interno de registros Catalinas (Prestador 68) dentro de un IDCOBRO."""
     return service.obtener_detalle_lote(idcobro)
+
+
+@router.post("/amsesa-personas/parsear-excel", response_model=ParsearExcelAmsesaResponse)
+async def parsear_excel_amsesa(
+    archivo: UploadFile = File(...),
+    modo: ModoBusquedaAmsesa = Query(default="documento_nro"),
+) -> ParsearExcelAmsesaResponse:
+    """Lee un Excel/CSV validando la columna exacta documento_nro o idsocio."""
+    nombre = archivo.filename or "archivo.xlsx"
+    if not (nombre.lower().endswith(".xlsx") or nombre.lower().endswith(".csv")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Solo se admiten archivos Excel (.xlsx) o CSV (.csv).",
+        )
+    contenido = await archivo.read()
+    return parsear_archivo_amsesa(contenido=contenido, nombre_archivo=nombre, modo=modo)
+
+
+@router.post("/amsesa-personas/buscar", response_model=AmsesaBuscarPersonasResponse)
+def buscar_personas_amsesa(
+    req: AmsesaBuscarPersonasRequest,
+    service: AmsesaPersonasService = Depends(get_amsesa_personas_service),
+) -> AmsesaBuscarPersonasResponse:
+    """Busca personas Amsesa en prestaprod.persona (y cooprod.socio para idsocio)."""
+    return service.buscar(req)

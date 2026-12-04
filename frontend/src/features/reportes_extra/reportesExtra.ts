@@ -5,7 +5,8 @@ export type TipoReporteExtra =
   | 'catalinas-cartera'
   | 'catalinas-conciliacion'
   | 'catalinas-control-simple'
-  | 'catalinas-lotes';
+  | 'catalinas-lotes'
+  | 'amsesa-personas';
 
 export interface DefinicionReporteExtra {
   id: TipoReporteExtra;
@@ -49,6 +50,13 @@ export const TIPOS_REPORTE_EXTRA: DefinicionReporteExtra[] = [
     descripcion:
       'Lista todos los lotes (IDCOBRO) de Huarpes con actividad Catalinas, detecta meses faltantes, desfases de período y permite ver el detalle interno de cada lote.',
     origen: 'Oracle Cobros (solo lectura)',
+  },
+  {
+    id: 'amsesa-personas',
+    titulo: 'Búsqueda Personas Amsesa (IdPersona Oracle)',
+    descripcion:
+      'Cruza un Excel con documento_nro o idsocio contra prestaprod.persona (y cooprod.socio), separa normales, repetidos y no encontrados, y exporta IdPersona a Excel.',
+    origen: 'Excel + Oracle prestaprod.persona (solo lectura)',
   },
 ];
 

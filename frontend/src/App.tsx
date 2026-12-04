@@ -16,6 +16,7 @@ import { CuotasSocialesAdminPanel } from './components/abm/cuotas_sociales/Cuota
 import { getConfiguracionCuotaSocial } from './services/api/cuotasSocialesApi';
 import { ReportesPanel } from './features/reportes/ReportesPanel';
 import { ReportesExtraPanel } from './features/reportes_extra/ReportesExtraPanel';
+import { ReportesMonolitoPanel } from './features/reportes_monolito/ReportesMonolitoPanel';
 import { AuditoriaPanel } from './components/auditoria/AuditoriaPanel';
 import { PresentacionesBaproPanel } from './components/presentaciones_bapro/PresentacionesBaproPanel';
 import { RespuestasPanel } from './features/respuestas/RespuestasPanel';
@@ -564,6 +565,7 @@ export default function App() {
         )}
 
         {currentTab === 'reportes_extra' && <ReportesExtraPanel />}
+        {currentTab === 'reportes_monolito' && <ReportesMonolitoPanel />}
 
         {/* Pestaña: ABM Líneas de Préstamo */}
         {currentTab === 'lineas' && (

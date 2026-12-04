@@ -3,6 +3,7 @@ import { ApiError } from '../../services/api/client';
 import { formatPesos } from '../../utils/formatters';
 import { agregarTablaExcel, descargarLibroExcel } from '../reportes/exportarReporte';
 import '../reportes/reportes.css';
+import { AmsesaPersonasView } from './AmsesaPersonasView';
 import { CatalinasCarteraView } from './CatalinasCarteraView';
 import { CatalinasConciliacionView } from './CatalinasConciliacionView';
 import { CatalinasControlSimpleView } from './CatalinasControlSimpleView';
@@ -268,6 +269,10 @@ export function ReportesExtraPanel() {
 
       {tipoReporte === 'catalinas-lotes' && (
         <CatalinasLotesView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'amsesa-personas' && (
+        <AmsesaPersonasView selectorReporte={selectorReporte} />
       )}
 
       {tipoReporte === 'catalinas-cobros' && error && <div className="reportes-error">{error}</div>}

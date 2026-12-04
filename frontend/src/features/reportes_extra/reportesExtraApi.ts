@@ -1,5 +1,10 @@
 import { apiClient } from '../../services/api/client';
 import type {
+  AmsesaBuscarPersonasResponse,
+  ModoBusquedaAmsesa,
+  ParsearExcelAmsesaResponse,
+} from './amsesaPersonas';
+import type {
   CatalinasCarteraRequestPayload,
   CatalinasCarteraResponse,
 } from './catalinasCartera';
@@ -82,6 +87,36 @@ export async function obtenerDetalleLoteHuarpes(
     `/api/v1/reportes-extra/catalinas-lotes/${idcobro}/detalle`,
     {
       method: 'GET',
+    }
+  );
+}
+
+/** Parsea un Excel/CSV para Amsesa exigiendo la columna documento_nro o idsocio. */
+export async function parsearExcelAmsesa(
+  archivo: File,
+  modo: ModoBusquedaAmsesa
+): Promise<ParsearExcelAmsesaResponse> {
+  const form = new FormData();
+  form.append('archivo', archivo);
+  return apiClient<ParsearExcelAmsesaResponse>(
+    `/api/v1/reportes-extra/amsesa-personas/parsear-excel?modo=${encodeURIComponent(modo)}`,
+    {
+      method: 'POST',
+      body: form,
+    }
+  );
+}
+
+/** Busca personas Amsesa en prestaprod.persona (y cooprod.socio para idsocio). */
+export async function buscarPersonasAmsesa(payload: {
+  modo: ModoBusquedaAmsesa;
+  valores: string[];
+}): Promise<AmsesaBuscarPersonasResponse> {
+  return apiClient<AmsesaBuscarPersonasResponse>(
+    '/api/v1/reportes-extra/amsesa-personas/buscar',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }
   );
 }

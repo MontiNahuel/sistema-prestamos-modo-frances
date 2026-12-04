@@ -530,13 +530,35 @@ def test_control_simple_04_evita_lotes_desfasados_y_cuotas_futuras_sin_romper_mo
         tolerancia_pct=0.05,
         cuotas_oracle=cuotas_fifo,
     )
+    assert res_csv.filas[0].subestado_flexible == "DENTRO_FLEXIBLE"
     assert res_csv.filas[0].haber_imputacion_csv == "202512"
     assert res_csv.filas[0].importe_imputacion_csv == 2746.72
+    assert res_csv.filas[1].subestado_flexible == "DENTRO_FLEXIBLE"
     assert res_csv.filas[1].haber_imputacion_csv == "202602"
     assert res_csv.filas[1].importe_imputacion_csv == 2746.72
-    # Tercera fila ya no tiene cuotas impagas libres -> no repite haber
+    # Tercera fila ya no tiene cuotas impagas libres -> pasa a ATENCION para mantener paridad 1 a 1 con el CSV
+    assert res_csv.filas[2].subestado_flexible == "ATENCION"
     assert res_csv.filas[2].haber_imputacion_csv is None
     assert res_csv.filas[2].importe_imputacion_csv is None
+    assert "cubiertas por filas previas" in res_csv.filas[2].detalle_oracle
+
+    # Caso H: Cuota con pago parcial previo (saldo pendiente distinto de cuota completa) pasa a ATENCION con motivo
+    cuotas_parcial = [
+        CuotaMvOracle("17748418", "DZIEMID", 337062, "ACT LIQUIDADO", Decimal("65327.55"), 18, "202601", Decimal("58795.00")),
+    ]
+    res_parcial = evaluar_control_simple_catalinas(
+        [_fila("17748418", 65327.55, fecha="2026-01-30", fila_excel=27)],
+        lotes_oracle=[],
+        cobros_oracle=[],
+        haber_estricto=True,
+        usar_margen_flexible=True,
+        tolerancia_pct=0.05,
+        cuotas_oracle=cuotas_parcial,
+    )
+    assert res_parcial.filas[0].subestado_flexible == "ATENCION"
+    assert res_parcial.filas[0].haber_imputacion_csv is None
+    assert "pago parcial previo" in res_parcial.filas[0].detalle_oracle
+    assert "$58.795,00" in res_parcial.filas[0].detalle_oracle
 
     # Caso G: Error 68 en prestamo mellizo sin cuotas impagas (#338870) usa prestamo sugerido con cuota impaga (#338871)
     lotes_castillo = [LoteOracleInfo(idcobro=368901, periodo_haber="202512", fecha_recepcion="2026-02-05")]

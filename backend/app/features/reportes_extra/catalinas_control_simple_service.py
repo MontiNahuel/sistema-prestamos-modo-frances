@@ -539,6 +539,48 @@ def _asignar_cuota_fifo_csv(
     return None, None
 
 
+def _motivo_sin_cuota_csv(
+    idprestamo: Optional[int],
+    cuotas_impagas_por_prestamo: dict[int, list[CuotaMvOracle]],
+    cuotas_asignadas_csv: set[tuple[int, str]],
+    err_literal: str,
+) -> tuple[Optional[str], str]:
+    """Devuelve (cuota_periodo_fmt, mensaje) cuando una fila no puede entrar al CSV y pasa a Atencion."""
+    if idprestamo is not None:
+        libres = [
+            c
+            for c in cuotas_impagas_por_prestamo.get(idprestamo, [])
+            if c.periodohaber
+            and c.saldocuota > EPSILON
+            and (idprestamo, c.periodohaber) not in cuotas_asignadas_csv
+        ]
+        parcial = next(
+            (c for c in libres if c.importe_cuota - c.saldocuota > EPSILON),
+            None,
+        )
+        if parcial is not None:
+            per_fmt = _fmt_periodo(parcial.periodohaber)
+            return (
+                per_fmt,
+                f"Cuota {per_fmt} de #{idprestamo} ya tiene pago parcial previo "
+                f"(saldo pendiente {_fmt_pesos(parcial.saldocuota)} de {_fmt_pesos(parcial.importe_cuota)}) — {err_literal}",
+            )
+        if any(pid == idprestamo for pid, _ in cuotas_asignadas_csv):
+            return (
+                None,
+                f"Sin más cuotas impagas disponibles en #{idprestamo} "
+                f"(las cuotas pendientes ya fueron cubiertas por filas previas de este Excel) — {err_literal}",
+            )
+        return (
+            None,
+            f"No hay cuota impaga disponible dentro del porcentaje flexible en #{idprestamo} — {err_literal}",
+        )
+    return (
+        None,
+        f"El importe difiere y está por fuera del porcentaje flexible — {err_literal}",
+    )
+
+
 def _cargar_lotes_desde_periodo(
     periodo_desde: str,
 ) -> tuple[list[LoteOracleInfo], dict[int, str], dict[int, int]]:
@@ -969,6 +1011,19 @@ def evaluar_control_simple_catalinas(
                         idprest_res = prest_sug
                 if haber_csv is not None:
                     cuota_res = _fmt_periodo(haber_csv)
+                else:
+                    prest_diag = prest_sug if prest_sug is not None else idprest_res
+                    cuota_diag, det_final = _motivo_sin_cuota_csv(
+                        prest_diag,
+                        cuotas_impagas_por_prestamo,
+                        cuotas_asignadas_csv,
+                        err_literal,
+                    )
+                    subestado = "ATENCION"
+                    if prest_diag is not None:
+                        idprest_res = prest_diag
+                    if cuota_diag is not None:
+                        cuota_res = cuota_diag
             if cuota_res is None and cuota_sug is not None:
                 cuota_res = cuota_sug
 

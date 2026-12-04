@@ -22,6 +22,7 @@ export type TabKey =
   | 'cuotas_sociales'
   | 'reportes'
   | 'reportes_extra'
+  | 'reportes_monolito'
   | 'auditoria';
 
 interface NavbarProps {
@@ -81,7 +82,12 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const reportesItems: { key: TabKey; label: string; icon: React.ReactNode }[] = [
     { key: 'reportes', label: 'Reportes del Sistema', icon: <FileTextIcon size={17} /> },
-    { key: 'reportes_extra', label: 'Reportes Extra', icon: <FileTextIcon size={17} /> }
+    { key: 'reportes_extra', label: 'Reportes Extra', icon: <FileTextIcon size={17} /> },
+    {
+      key: 'reportes_monolito',
+      label: 'Reportes Complementarios del Monolito',
+      icon: <FileTextIcon size={17} />
+    }
   ];
 
   const renderDropdown = (
