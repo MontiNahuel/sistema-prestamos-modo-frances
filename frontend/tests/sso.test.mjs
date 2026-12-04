@@ -26,11 +26,11 @@ test('extraerTokenSsoDeUrl ignora valores vacíos o literales null/undefined', (
 
 test('armarUrlSistemaCentral normaliza base y adjunta ruta /Principal/Inicio/{token}', () => {
   assert.equal(
-    armarUrlSistemaCentral('https://test.coopya.com.ar/', 'tok 1+2'),
-    'https://test.coopya.com.ar/Principal/Inicio/tok%201%2B2'
+    armarUrlSistemaCentral('https://app.coopya.com.ar/', 'tok 1+2'),
+    'https://app.coopya.com.ar/Principal/Inicio/tok%201%2B2'
   );
   assert.equal(
     armarUrlSistemaCentral(undefined, ''),
-    'https://test.coopya.com.ar/'
+    'https://app.coopya.com.ar/'
   );
 });

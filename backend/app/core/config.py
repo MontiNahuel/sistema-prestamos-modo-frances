@@ -12,10 +12,10 @@ class Settings(BaseSettings):
     SSO_ISSUER: str = ""
     
     # Integración con Monolito (CoopYa)
-    COOPYA_BASE_URL: str = "https://test.coopya.com.ar"
+    COOPYA_BASE_URL: str = "https://app.coopya.com.ar"
     COOPYA_DEFAULT_TOKEN: str = ""
     COOPYA_DB_SERVER: str = "10.16.1.13"
-    COOPYA_DB_NAME: str = "CoopYaBeta"
+    COOPYA_DB_NAME: str = "CoopYaProd"
     COOPYA_DB_USER: str = "CoopYaProd"
     COOPYA_DB_DOMAIN: str = ""
     COOPYA_DB_PASSWORD: str = "Yacoop*2025;"

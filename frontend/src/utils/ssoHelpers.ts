@@ -1,5 +1,5 @@
 const PARAMETROS_TOKEN_SSO = ['token', 'access_token', 'auth', 't'] as const;
-const DEFAULT_SISTEMA_CENTRAL_URL = 'https://test.coopya.com.ar';
+const DEFAULT_SISTEMA_CENTRAL_URL = 'https://app.coopya.com.ar';
 
 function normalizarToken(valor: string | null): string | null {
   const limpio = (valor || '').replace(/^Bearer\s+/i, '').trim();
