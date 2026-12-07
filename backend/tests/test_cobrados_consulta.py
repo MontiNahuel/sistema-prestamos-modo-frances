@@ -126,12 +126,15 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(bna['plan_producto'], 'Plan Gold')
         self.assertEqual(bna['importe_cobrado'], 75.25)
         self.assertEqual(bna['importe_aplicado'], 69.25)
+        self.assertEqual(bna['cuota_social_verificada'], 5)
+        self.assertEqual(mp['cuota_social_verificada'], 0)
         self.assertEqual(bna['fecha_aplicacion'], 10.98)
         self.assertEqual(bna['fecha_movimiento'], 10.9)
         self.assertEqual(mp['fecha_aplicacion'], 11.7)
         self.assertEqual(mp['fecha_movimiento'], 11.3)
         self.assertEqual(str(mp['dni']), '11223344')
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['fecha_aplicacion'])
+        self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['cuota_social_verificada'])
         self.db.execute('INSERT INTO prestamocuentacorriente VALUES(13,100,1,66,101,1,2,10.95,69.25,1,1)')
         self.assertIsNone(self.query(lista='BNA / BNA - 7')[0]['fecha_aplicacion'])
         self.assertEqual(len(self.query()), 3)
@@ -215,6 +218,14 @@ class RevisarCobradosTests(unittest.TestCase):
         filas = self.query(lista='MP / BAPRO - 7')
         self.assertEqual([f['fecha_movimiento'] for f in filas], [11.3, 11.3])
         self.assertEqual([f['importe_aplicado'] for f in filas], [20.15, 4.85])
+
+        self.db.execute('UPDATE mp_presentacionmensual SET importecs = 3 - idpresentacionmensualenvreg')
+        self.db.execute('UPDATE cobrodetalle SET importe = 22 WHERE idcobro = 101')
+        self.db.execute('UPDATE prestamocuentacorriente SET importe = 22 WHERE idprestamoctacte = 12')
+        filas = self.query(lista='MP / BAPRO - 7')
+        self.assertEqual([f['cuota_social_verificada'] for f in filas], [2, 1])
+        self.db.execute('UPDATE mp_presentacionmensual SET importe_ajust = 2 WHERE idpresentacionmensualenvreg = 2')
+        self.assertEqual([f['cuota_social_verificada'] for f in self.query(lista='MP / BAPRO - 7')], [None, None])
 
 
 if __name__ == '__main__':

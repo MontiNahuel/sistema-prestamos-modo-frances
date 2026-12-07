@@ -133,7 +133,9 @@ WITH parametros AS (
     SELECT fuente_cobro, id_lista, id_cobro, id_grupo, idprestador, idprestamo, idcuota, periodo_cuota,
            canal_imputacion, idtipoprestamo, fechageneracion, fecha_recepcion,
            COUNT(*) AS cantidad, SUM(importe_respuesta) AS importe_grupo,
-           SUM(NVL(cuota_social, 0)) AS cuota_social
+           SUM(NVL(cuota_social, 0)) AS cuota_social,
+           COUNT(CASE WHEN importe_cobrado = importe_respuesta
+                      AND NVL(cuota_social, 0) BETWEEN 0 AND importe_cobrado THEN 1 END) AS registros_desglosables
     FROM reporte
     WHERE estado_lote = 2 AND fecha_recepcion IS NOT NULL
     GROUP BY fuente_cobro, id_lista, id_cobro, id_grupo, idprestador, idprestamo, idcuota, periodo_cuota,
@@ -141,6 +143,7 @@ WITH parametros AS (
 ), candidatas AS (
     -- Sin enlace directo de respuesta a asiento, sólo se conservan coincidencias unívocas.
     SELECT r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo, r.cantidad, r.importe_grupo,
+           r.registros_desglosables, r.cuota_social AS cuota_social_grupo, d.importe AS importe_detalle,
            m.idprestamoctacte, m.fechamovimiento, m.importe AS importe_aplicado,
            m.idprestador, m.idprestamo, m.idcuota, d.periodohaber, d.numerodescuento,
            CASE WHEN TRUNC(d.fechaultact) = TRUNC(m.fechamovimiento)
@@ -216,7 +219,12 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        r.estado_lote, CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_mes, 0) END AS reversiones_mes,
        rv.primera_reversion_mes, rv.ultima_reversion_mes, rv.importe_revertido_mes,
        CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_sin_atribuir, 0) END AS reversiones_sin_atribuir,
-       r.idprestador
+       r.idprestador,
+       -- El cobro contable permite verificar el descuento antes de repartirlo entre respuestas.
+       CASE WHEN a.registros_desglosables = a.cantidad THEN
+            CASE WHEN a.importe_detalle < a.importe_grupo THEN NVL(r.cuota_social, 0)
+                 WHEN a.importe_detalle = a.importe_grupo AND a.cuota_social_grupo = 0 THEN 0 END
+       END AS cuota_social_verificada
 FROM reporte r
 LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo

@@ -48,13 +48,13 @@ def esperar(http, url):
 
 def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Decimal('75.27'),
          importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3, reversiones=(0, None, None, None, 0),
-         prestador=66):
+         prestador=66, cuota_social=None):
     return (
         'BNA', 'BNA', lista, 1, importe, 2, registro, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
         datetime(2026, 11, 4, 12, 30) if movimiento else None,
         '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
-        movimiento, importe_movimiento, estado_lote, *reversiones, prestador,
+        movimiento, importe_movimiento, estado_lote, *reversiones, prestador, cuota_social,
     )
 
 
@@ -336,3 +336,47 @@ def test_cuotas_revertidas_son_unicas_entre_movimientos_y_listas(monkeypatch):
     assert datos['cuotas_revertidas'] == 2
     assert [lista['cuotas_revertidas'] for lista in datos['listas']] == [1, 2]
     assert http.get(ruta, params={'lista': segunda}).json()['cuotas_revertidas'] == 2
+
+
+def test_excluir_cuota_social_solo_descuenta_el_desglose_verificado(monkeypatch):
+    otra = 'BNA / BNA - 2'
+    filas = [
+        fila(Decimal('100'), cuota_social=Decimal('25.27')),
+        fila(Decimal('30'), otra, movimiento=None, importe_aplicado=None, importe_movimiento=None),
+        fila(Decimal('10'), otra, movimiento=11, cuota_social=Decimal('0')),
+    ]
+
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        lotes = iter([filas, []])
+        yield SimpleNamespace(fetchmany=lambda size: next(lotes))
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    ids = []
+    for incluir, total in [(True, 14000), (False, 11473)]:
+        respuesta = http.post(URL, json={'banco_id': 0, 'incluir_cuota_social': incluir})
+        ids.append(respuesta.json()['id'])
+        ruta = f'{URL}/consultas/{ids[-1]}'
+        datos = esperar(http, ruta + '?incluir_listas=true').json()
+        assert datos['incluir_cuota_social'] == incluir
+        assert datos['cobrado'] == total
+        assert datos['cuota_social'] == 2527
+        assert datos['registros_sin_desglose_cs'] == 1
+        assert datos['aplicado'] == datos['aplicado_neto'] == 15054
+        assert datos['filas'][0]['cuota_social_centavos'] == 2527
+        assert datos['filas'][1]['importe_cobrado_centavos'] == 3000
+        assert sum(lista['cobrado'] for lista in datos['listas']) == total
+        assert http.get(ruta, params={'lista': otra}).json()['cobrado'] == 4000
+    assert ids[0] != ids[1]
+
+    excel = ruta + '/excel'
+    assert http.post(excel).status_code == 202
+    assert esperar(http, excel).json()['estado'] == 'lista'
+    with ZipFile(BytesIO(http.get(excel, params={'descargar': True}).content)) as libro:
+        assert b'Incluir cuota social' in libro.read('xl/worksheets/sheet1.xml')
+        assert b'r="C2"' in libro.read('xl/worksheets/sheet2.xml')
+        detalle_excel = libro.read('xl/worksheets/sheet3.xml')
+        assert b'Cobrado menos cuota social verificada' in detalle_excel
+        assert b'>74.73<' in detalle_excel
+        assert b'>25.27<' in detalle_excel

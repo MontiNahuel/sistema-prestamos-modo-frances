@@ -44,11 +44,14 @@ interface RegistroPendiente extends Omit<ListaPendiente, 'registros'> {
 interface DatosCobrados {
   estado: 'lista';
   modo: ModoConsulta;
+  incluir_cuota_social: boolean;
   filas: Cobrado[];
   cantidad_listas: number;
   registros: number;
   registros_detalle: number;
   cobrado: number;
+  cuota_social: number;
+  registros_sin_desglose_cs: number;
   registros_aplicados: number;
   listas_aplicadas: number;
   movimientos: number;
@@ -97,6 +100,7 @@ function Paginacion({ pagina, paginas, ocupado, cambiar, detalle }: {
 export function RevisarCobradosPanel() {
   const [filtros, setFiltros] = useState({
     periodo_haber: '', fecha_desde: '', fecha_hasta: '', tipo_prestamo: '', banco: '', solo_reversiones: false,
+    incluir_cuota_social: true,
   });
   const [tipos, setTipos] = useState<string[]>([]);
   const [cargandoTipos, setCargandoTipos] = useState(true);
@@ -147,6 +151,8 @@ export function RevisarCobradosPanel() {
     return [...opciones].sort().map(nombre => <option key={nombre} value={nombre}>{nombre}</option>);
   }, [listas, pendientes]);
   const esAplicados = resultado?.modo === 'aplicados';
+  const incluyeCuotaSocial = resultado?.incluir_cuota_social ?? true;
+  const tituloCobrado = incluyeCuotaSocial ? 'Total cobrado confirmado' : 'Cobrado menos cuota social verificada';
   const registrosDetalle = resultado?.registros_detalle ?? (esAplicados ? resultado?.registros_aplicados : resultado?.registros) ?? 0;
   const paginas = Math.max(1, Math.ceil(registrosDetalle / POR_PAGINA));
   const paginasListas = Math.max(1, Math.ceil(listasVisibles.length / POR_PAGINA));
@@ -198,6 +204,7 @@ export function RevisarCobradosPanel() {
         body: JSON.stringify({
           modo: modoConsulta,
           solo_reversiones: filtrosConsulta.solo_reversiones,
+          incluir_cuota_social: filtrosConsulta.incluir_cuota_social,
           periodo_haber: filtrosConsulta.periodo_haber || null,
           fecha_desde: filtrosConsulta.fecha_desde || null,
           fecha_hasta: filtrosConsulta.fecha_hasta || null,
@@ -310,7 +317,11 @@ export function RevisarCobradosPanel() {
         <button className="reportes-primario" type="submit" value="cobrados" disabled={ocupado}>Consultar cobrados</button>
         <button className="reportes-primario" type="submit" value="aplicados" disabled={ocupado}>Consultar aplicados</button>
       </div>
-      <div className="basis-full">
+      <div className="basis-full grid grid-cols-1 gap-x-6 md:grid-cols-[max-content_max-content]">
+        <label className="reportes-check">
+          <input type="checkbox" checked={filtros.incluir_cuota_social} disabled={filtrosBloqueados} onChange={e => cambiar({ incluir_cuota_social: e.target.checked })} />
+          Incluir cuota social en el monto cobrado
+        </label>
         <label className="reportes-check">
           <input type="checkbox" checked={filtros.solo_reversiones} disabled={filtrosBloqueados} onChange={e => cambiar({ solo_reversiones: e.target.checked })} />
           Mostrar solo reversiones del mismo mes en el detalle
@@ -340,13 +351,19 @@ export function RevisarCobradosPanel() {
         </> : <>
           <div><span>Registros cobrados</span><strong>{resultado.registros.toLocaleString('es-AR')}</strong></div>
           <div><span>Listas con cobros</span><strong>{resultado.cantidad_listas.toLocaleString('es-AR')}</strong></div>
-          <div><span>Total cobrado confirmado</span><strong>{formatMoney(resultado.cobrado)}</strong></div>
         </>}
+        <div><span>{tituloCobrado}</span><strong>{formatMoney(resultado.cobrado)}</strong></div>
         {registrosSinConfirmacion > 0 && <>
           <div><span>{esAplicados ? 'Registros presentados a revisar' : 'Registros sin confirmación'}</span><strong>{registrosSinConfirmacion.toLocaleString('es-AR')}</strong></div>
           <div><span>{esAplicados ? 'Importe presentado a revisar' : 'Importe presentado sin confirmación'}</span><strong>{formatMoney(importeSinConfirmacion)}</strong></div>
         </>}
       </div>
+      {resultado.cuota_social != null && resultado.cuota_social > 0 && <p className="reportes-ayuda">
+        Cuota social verificada {incluyeCuotaSocial ? 'incluida' : 'descontada'} · {formatMoney(resultado.cuota_social)}.
+      </p>}
+      {!incluyeCuotaSocial && resultado.registros_sin_desglose_cs > 0 && <p className="reportes-ayuda">
+        Registros con cuota social sin verificar · {resultado.registros_sin_desglose_cs.toLocaleString('es-AR')}. Conservan su importe cobrado original.
+      </p>}
       {resultado.movimientos_revertidos > 0 && <p className="reportes-ayuda">
         Movimientos afectados por reversiones del mismo mes · {resultado.movimientos_revertidos.toLocaleString('es-AR')}.
       </p>}
@@ -412,7 +429,9 @@ export function RevisarCobradosPanel() {
           <div className="reportes-barra"><h3>Detalle de {resultado.modo} · {registrosDetalle.toLocaleString('es-AR')} registros</h3></div>
           <div className="reportes-tabla" tabIndex={0} aria-label={esAplicados ? 'Detalle de aplicados' : 'Detalle de cobrados'} aria-busy={cargandoPagina}>
             <table>
-              <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}</tr></thead>
+              <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{
+                c.key === 'importe_cobrado_centavos' && !incluyeCuotaSocial ? tituloCobrado : c.titulo
+              }</th>)}</tr></thead>
               <tbody>
                 {resultado.filas.map((f, i) => <tr key={`${pagina}-${i}`}>{columnas.map(c => {
                   if (c.key === 'reversiones_mes') {
@@ -447,6 +466,7 @@ export function RevisarCobradosPanel() {
           <div className="reportes-barra">
             <div>
               <h3>Estado por lista con cobros</h3>
+              {!incluyeCuotaSocial && <p>El cobrado descuenta la cuota social verificada.</p>}
               {resultado.cuotas_revertidas != null && <p>
                 Cuotas únicas con reversión verificada · <strong>{resultado.cuotas_revertidas.toLocaleString('es-AR')}</strong>
               </p>}
@@ -466,6 +486,7 @@ export function RevisarCobradosPanel() {
                   </td>
                   <td className="reportes-numerico">
                     {esAplicados ? (f.aplicado === null ? 'Sin verificar' : formatMoney(f.aplicado)) : formatMoney(f.cobrado)}
+                    {esAplicados && <p>Cobrado · {formatMoney(f.cobrado)}</p>}
                     {esAplicados && f.revertido > 0 && <p className="text-red-800">Revertido · {formatMoney(f.revertido)}</p>}
                     {esAplicados && f.revertido > 0 && f.aplicado_neto !== null && <p>Neto · {formatMoney(f.aplicado_neto)}</p>}
                     {f.movimientos_reversion_sin_atribuir > 0 && <p>Impagos por revisar</p>}

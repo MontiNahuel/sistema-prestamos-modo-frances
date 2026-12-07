@@ -23,6 +23,7 @@ SQL = Path(__file__).with_name('consulta.sql').read_text(encoding='utf-8')
 class FiltrosCobrados(BaseModel):
     modo: Literal['cobrados', 'aplicados'] = 'cobrados'
     solo_reversiones: bool = False
+    incluir_cuota_social: bool = True
     periodo_haber: Optional[str] = Field(default=None, max_length=6)
     fecha_desde: Optional[date] = None
     fecha_hasta: Optional[date] = None

@@ -50,6 +50,10 @@ class Consulta:
         return self.filtros.get('modo', 'cobrados')
 
     @property
+    def incluye_cuota_social(self) -> bool:
+        return self.filtros.get('incluir_cuota_social', True)
+
+    @property
     def db(self) -> Path:
         return Path(_directorio.name) / f'{self.id}.sqlite'
 
@@ -112,15 +116,19 @@ def obtener(id_consulta: str, operador_id: int) -> Consulta:
         return consulta
 
 
-def _convertir(fila):
+def _convertir(fila, incluye_cuota_social):
     (origen, banco, lista, id_lista, importe, id_cobro, id_registro, prestamo, cuota,
      periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento,
      id_movimiento, importe_movimiento, estado_lote, reversiones_mes, primera_reversion, ultima_reversion,
-     importe_revertido, reversiones_sin_atribuir, idprestador) = fila
+     importe_revertido, reversiones_sin_atribuir, idprestador, cuota_social) = fila
     if importe is None:
         raise ValueError('Oracle devolvió un cobro sin importe')
+    cobrado = _centavos(importe)
+    cuota_social_centavos = _centavos(cuota_social) if cuota_social is not None else None
+    if not incluye_cuota_social and cuota_social_centavos is not None:
+        cobrado -= cuota_social_centavos
     return (
-        origen, banco, lista, id_lista, _centavos(importe), id_cobro, id_registro, prestamo, cuota,
+        origen, banco, lista, id_lista, cobrado, id_cobro, id_registro, prestamo, cuota,
         periodo, generacion.isoformat(), tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
         plan, _centavos(importe_aplicado) if importe_aplicado is not None else None,
         dni, movimiento.isoformat() if movimiento else None, id_movimiento,
@@ -128,7 +136,7 @@ def _convertir(fila):
         reversiones_mes, primera_reversion.isoformat() if primera_reversion else None,
         ultima_reversion.isoformat() if ultima_reversion else None,
         _centavos(importe_revertido) if importe_revertido is not None else None, reversiones_sin_atribuir,
-        idprestador,
+        idprestador, cuota_social_centavos,
     )
 
 
@@ -158,7 +166,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     importe_movimiento_centavos INTEGER, estado_lote INTEGER,
                     reversiones_mes INTEGER, primera_reversion_mes TEXT, ultima_reversion_mes TEXT,
                     importe_revertido_mes_centavos INTEGER, reversiones_sin_atribuir INTEGER,
-                    idprestador INTEGER
+                    idprestador INTEGER, cuota_social_centavos INTEGER
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -167,8 +175,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 28) + ')',
-                        map(_convertir, lote),
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 29) + ')',
+                        (_convertir(fila, consulta.incluye_cuota_social) for fila in lote),
                     )
             _verificar_vigencia(consulta)
             db.executescript('''
@@ -194,6 +202,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                 )
                 SELECT d.lista_cobro AS lista, COUNT(*) AS registros,
                        SUM(d.importe_cobrado_centavos) AS cobrado,
+                       COALESCE(SUM(d.cuota_social_centavos), 0) AS cuota_social,
+                       COUNT(*) - COUNT(d.cuota_social_centavos) AS registros_sin_desglose_cs,
                        COUNT(d.id_movimiento) AS registros_aplicados,
                        COUNT(CASE WHEN d.reversiones_mes > 0 THEN 1 END) AS registros_con_reversion,
                        COALESCE(cr.cantidad, 0) AS cuotas_revertidas,
@@ -291,6 +301,8 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
         resumen = db.execute(
             '''SELECT COUNT(*) AS cantidad_listas, COALESCE(SUM(registros), 0) AS registros,
                       COALESCE(SUM(cobrado), 0) AS cobrado, COALESCE(SUM(registros_aplicados), 0) AS registros_aplicados,
+                      COALESCE(SUM(cuota_social), 0) AS cuota_social,
+                      COALESCE(SUM(registros_sin_desglose_cs), 0) AS registros_sin_desglose_cs,
                       COALESCE(SUM(registros_con_reversion), 0) AS registros_con_reversion,
                       COUNT(aplicado) AS listas_aplicadas, COALESCE(SUM(movimientos), 0) AS movimientos,
                       COALESCE(SUM(movimientos_revertidos), 0) AS movimientos_revertidos,
@@ -313,6 +325,7 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             columna_detalle = 'registros_con_reversion'
         respuesta = {
             'estado': 'lista', 'modo': consulta.modo, 'filas': [dict(f) for f in filas], 'generado': consulta.generado,
+            'incluir_cuota_social': consulta.incluye_cuota_social,
             **dict(resumen), 'registros_detalle': resumen[columna_detalle], 'cuotas_revertidas': cuotas_revertidas,
             'filas_pendientes': [dict(f) for f in filas_pendientes],
         }
@@ -343,12 +356,13 @@ def iniciar_excel(consulta: Consulta, lista: str | None) -> str:
 def _crear_excel(consulta: Consulta, lista: str | None) -> None:
     where, params = _filtros_detalle(consulta, lista)
     where_pendientes = ' WHERE lista = ?' if lista else ''
+    titulo_cobrado = 'Importe cobrado' if consulta.incluye_cuota_social else 'Cobrado menos cuota social verificada'
     columnas = (
         ('dni', 'DNI'),
         ('numero_cuenta', 'Nro. de cuenta'),
         ('fecha_aplicacion', 'Fecha de aplicación'),
         ('fecha_movimiento', 'Fecha de movimiento'),
-        ('importe_cobrado_centavos', 'Importe cobrado'),
+        ('importe_cobrado_centavos', titulo_cobrado),
         ('idprestamo', 'ID préstamo'),
         ('tipo_producto', 'Tipo de producto'),
         ('plan_producto', 'Plan del producto'),
@@ -369,6 +383,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('ultima_reversion_mes', 'Última reversión del mes'),
         ('importe_revertido_mes_centavos', 'Revertido verificable del asiento'),
         ('reversiones_sin_atribuir', 'Impagos sin atribuir al asiento'),
+        ('cuota_social_centavos', 'Cuota social verificada'),
     )
     try:
         with closing(sqlite3.connect(consulta.db)) as db, xlsxwriter.Workbook(str(consulta.excel), {
@@ -391,6 +406,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
             condiciones_rows = [
                 ('Fuente', 'Oracle histórico'),
                 ('Modo', consulta.modo.capitalize()),
+                ('Incluir cuota social', 'Sí' if consulta.incluye_cuota_social else 'No'),
                 ('Período haber', consulta.filtros.get('periodo_haber') or 'Todos'),
                 ('Generación desde', consulta.filtros.get('fecha_desde') or 'Sin límite'),
                 ('Generación hasta (inclusive)', consulta.filtros.get('fecha_hasta') or 'Sin límite'),
@@ -400,7 +416,8 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ('Detalle', 'Sólo registros con impagos del mismo mes' if consulta.filtros.get('solo_reversiones') else 'Todos los registros del modo consultado'),
                 ('Consulta', consulta.generado),
                 ('Fechas contables', 'Aplicación: actualización del cobro del mismo día. Movimiento: fecha del asiento en cuenta corriente.'),
-                ('Importe cobrado', 'Para MP se usa el importe ajustado de la presentación OK o la respuesta OK vinculada al registro. Puede incluir cuota social.'),
+                ('Importe cobrado', 'Para MP se usa el importe ajustado de la presentación OK o la respuesta OK vinculada al registro. Al excluir cuota social se resta el componente verificado.'),
+                ('Cuota social', 'Cuando el desglose queda sin verificar, se conserva el importe cobrado original. El aplicado mantiene su base contable.'),
                 ('Importe aplicado', 'El total suma cada movimiento verificable una sola vez. Si un asiento agrupa registros y no se puede distribuir el monto, el importe individual queda vacío.'),
                 ('Reversiones del mes', 'Se usa el mes calendario del movimiento de aplicación. Cada impago atribuible se resta una sola vez por asiento, incluso si figura en varias filas del detalle.'),
                 ('Aplicado neto verificable', 'Importe aplicado menos reversiones atribuibles del mismo mes. Los impagos sin atribuir quedan señalados para revisión.'),
@@ -411,13 +428,15 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
 
             resumen = libro.add_worksheet('Estado por lista')
             resumen.set_column(0, 0, 34)
-            resumen.set_column(1, 12, 25)
+            resumen.set_column(1, 14, 25)
+            resumen.set_column(2, 2, len(titulo_cobrado) + 2)
             resumen.set_column(7, 7, 42)
             resumen.freeze_panes(1, 0)
-            resumen.write_row(0, 0, ['Lista', 'Registros cobrados', 'Cobrado', 'Registros aplicados',
+            resumen.write_row(0, 0, ['Lista', 'Registros cobrados', titulo_cobrado, 'Registros aplicados',
                                       'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación',
                                       'Movimientos revertidos', 'Revertido verificable del mes', 'Aplicado neto verificable',
-                                      'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada'], cabecera)
+                                      'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada',
+                                      'Cuota social verificada', 'Registros sin desglose de cuota social'], cabecera)
             grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
             for i, grupo in enumerate(grupos, 1):
                 resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
@@ -432,6 +451,8 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     resumen.write_number(i, 10, grupo['aplicado_neto'] / 100, dinero)
                 resumen.write_number(i, 11, grupo['movimientos_reversion_sin_atribuir'])
                 resumen.write_number(i, 12, grupo['cuotas_revertidas'])
+                resumen.write_number(i, 13, grupo['cuota_social'] / 100, dinero)
+                resumen.write_number(i, 14, grupo['registros_sin_desglose_cs'])
 
             hoja = None
             for i, valores in enumerate(db.execute(f'SELECT * FROM detalle{where} ORDER BY rowid', params)):
@@ -443,13 +464,15 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     hoja.set_column(1, 1, 26)
                     hoja.set_column(6, 7, 34)
                     hoja.set_column(13, 13, 34)
-                    hoja.set_column(len(columnas) - 5, len(columnas) - 1, 30)
+                    hoja.set_column(4, 4, len(titulo_cobrado) + 2)
+                    hoja.set_column(len(columnas) - 6, len(columnas) - 1, 30)
                     hoja.write_row(0, 0, [titulo for _, titulo in columnas], cabecera)
                 for columna, (campo, _) in enumerate(columnas):
                     valor = valores[campo]
                     if valor is None:
                         continue
-                    if campo in ('importe_cobrado_centavos', 'importe_aplicado_centavos', 'importe_revertido_mes_centavos'):
+                    if campo in ('importe_cobrado_centavos', 'importe_aplicado_centavos', 'importe_revertido_mes_centavos',
+                                 'cuota_social_centavos'):
                         hoja.write_number(fila + 1, columna, valor / 100, dinero)
                     elif campo in ('fecha_aplicacion', 'fecha_movimiento', 'fechageneracion',
                                    'primera_reversion_mes', 'ultima_reversion_mes'):
