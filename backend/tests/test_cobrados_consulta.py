@@ -16,6 +16,8 @@ class RevisarCobradosTests(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         self.db.create_function('TRUNC', 1, lambda n: None if n is None else int(n))
+        self.db.create_function('TRUNC', 2, lambda n, _: 1 + (int(n) - 1) // 30 * 30)
+        self.db.create_function('ADD_MONTHS', 2, lambda n, meses: n + 30 * meses)
         self.db.create_function('TO_CHAR', 1, str)
         self.db.create_function('TO_NUMBER', 1, lambda v: None if v is None else int(v))
         self.db.create_function('REGEXP_LIKE', 2, lambda v, p: v is not None and re.fullmatch(p, v) is not None)
@@ -30,7 +32,7 @@ class RevisarCobradosTests(unittest.TestCase):
           CREATE TABLE cobrobna(idcobrobna,actuafec,idestadocobrobna,idcanal);
           CREATE TABLE cobromp(idcobromp,actuafec,idestadocobromp);
           CREATE TABLE cobro(idcobro,idtipocobro,idcanal,idtipoprestamo,fecharecepcion);
-          CREATE TABLE cobrodetalle(idcobro,idcobroreg,periodohaber,importe,idprestador,idprestamo,idestadocobro,fechaultact);
+          CREATE TABLE cobrodetalle(idcobro,idcobroreg,periodohaber,importe,idprestador,idprestamo,idestadocobro,fechaultact,numerodescuento);
           CREATE TABLE prestamocuentacorriente(idprestamoctacte,idcobro,idcobroreg,idprestador,idprestamo,idcuota,idtipomovimiento,fechamovimiento,importe,idestadoctacte,ajuste);
           CREATE TABLE bna_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,estado,importe_cs);
           CREATE TABLE mp_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,descripcion,importecs,idpresentacionmensualenvreg,idnumerodescuento,importe_ajust,idpersona);
@@ -61,7 +63,7 @@ class RevisarCobradosTests(unittest.TestCase):
           INSERT INTO cobrobna VALUES(1,10.7,2,1);
           INSERT INTO cobromp VALUES(4,10.7,2);
           INSERT INTO cobro VALUES(100,1,1,1,10),(101,1,2,1,11);
-          INSERT INTO cobrodetalle VALUES(100,1,'202611',70.25,66,101,2,10.98),(101,1,'202510',20.15,66,101,2,11.7);
+          INSERT INTO cobrodetalle VALUES(100,1,'202611',70.25,66,101,2,10.98,'p1'),(101,1,'202510',20.15,66,101,2,11.7,'p1');
           INSERT INTO prestamocuentacorriente VALUES(11,100,1,66,101,1,2,10.9,69.25,1,1),(12,101,1,66,101,1,2,11.3,20.15,1,0);
           INSERT INTO bna_presentacionmensual VALUES(7,66,101,1,'202611',0,5.00);
           INSERT INTO mp_presentacionmensual VALUES(7,66,101,1,'202510','OK',0,1,'0000000100000000000003',20.15,4);
@@ -149,6 +151,38 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(fila['importe_movimiento'], 20.15)
         self.db.execute("UPDATE cobrompdetalle SET referencia = '7-99'")
         self.assertEqual(self.query(lista='MP / BAPRO - 7'), [])
+
+    def test_reversiones_parciales_del_mes_y_atribucion_a_pago_unico(self):
+        self.db.executescript("""
+            INSERT INTO cobrodetalle VALUES
+                (200,1,'202510',2.25,66,101,2,15,'p1'),
+                (201,1,'202510',3.50,66,101,2,30.9,'p1'),
+                (202,1,'202510',10,66,101,2,31,'p1'),
+                (203,1,'202510',7,66,101,2,18,'otra');
+            INSERT INTO prestamocuentacorriente VALUES
+                (15,200,1,66,101,1,4,15,2.25,1,0),
+                (16,201,1,66,101,1,4,30.9,3.50,1,0),
+                (17,202,1,66,101,1,4,31,10,1,0),
+                (18,203,1,66,101,1,4,18,7,1,0),
+                (19,203,1,66,101,2,4,18,7,1,0);
+        """)
+        fila = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual(fila['reversiones_mes'], 2)
+        self.assertEqual(fila['primera_reversion_mes'], 15)
+        self.assertEqual(fila['ultima_reversion_mes'], 30.9)
+        self.assertEqual(fila['importe_revertido_mes'], 5.75)
+        self.assertEqual(fila['reversiones_sin_atribuir'], 0)
+        self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['reversiones_mes'])
+
+        # Un pago de un lote ajeno al reporte también puede ser el origen del segundo impago.
+        self.db.executescript("""
+            INSERT INTO cobrodetalle VALUES(204,1,'202510',4,66,101,2,17,'p1'), (205,1,'202510',75,66,101,2,27,'p1');
+            INSERT INTO prestamocuentacorriente VALUES(20,204,1,66,101,1,5,17,4,1,0), (21,205,1,66,101,1,4,27,75,1,0);
+        """)
+        fila = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual(fila['reversiones_mes'], 3)
+        self.assertEqual(fila['importe_revertido_mes'], 2.25)
+        self.assertEqual(fila['reversiones_sin_atribuir'], 2)
 
     def test_mora_del_periodo_anterior_e_importacion_repetida_no_alteran_total_mp(self):
         self.db.execute('INSERT INTO cobromp VALUES(5,11,2)')

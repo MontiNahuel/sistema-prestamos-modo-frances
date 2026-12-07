@@ -19,6 +19,12 @@ export interface Cobrado {
   tipo_producto: string | null;
   plan_producto: string | null;
   importe_aplicado_centavos: number | null;
+  id_movimiento: number | null;
+  reversiones_mes: number | null;
+  primera_reversion_mes: string | null;
+  ultima_reversion_mes: string | null;
+  importe_revertido_mes_centavos: number | null;
+  reversiones_sin_atribuir: number | null;
   tipo_prestamo: string;
 }
 
@@ -53,9 +59,14 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'tipo_producto', titulo: 'Tipo de producto' },
       { key: 'plan_producto', titulo: 'Plan del producto' },
       { key: 'importe_aplicado_centavos', titulo: 'Monto aplicado', tipo: 'dinero' },
+      { key: 'idcuota', titulo: 'Cuota', tipo: 'numero' },
+      { key: 'reversiones_mes', titulo: 'Reversión del mismo mes', tipo: 'numero' },
+      { key: 'importe_revertido_mes_centavos', titulo: 'Revertido del asiento', tipo: 'dinero' },
+      { key: 'primera_reversion_mes', titulo: 'Primera reversión del mes', tipo: 'fecha-hora' },
+      { key: 'ultima_reversion_mes', titulo: 'Última reversión del mes', tipo: 'fecha-hora' },
+      { key: 'id_movimiento', titulo: 'ID movimiento contable', tipo: 'numero' },
       { key: 'lista_cobro', titulo: 'Lista recuperada' },
       { key: 'banco', titulo: 'Banco / canal' },
-      { key: 'idcuota', titulo: 'Cuota', tipo: 'numero' },
       { key: 'periodohaber', titulo: 'Período haber' },
       { key: 'fechageneracion', titulo: 'Generación', tipo: 'fecha-hora' },
       { key: 'tipo_prestamo', titulo: 'Tipo de préstamo' },
@@ -77,10 +88,11 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
     ], filas: resumen }],
     notas: [
       'Para Débito Directo (MP), se usa el importe ajustado del registro OK o el importe de la respuesta OK vinculada a la presentación. El período haber corresponde a la lista e incluye cuotas de períodos anteriores.',
-      'En BNA se suman los importes de respuestas con código 0 verificadas en la vista de mora. El reporte no descuenta reversiones posteriores.',
+      'En BNA se suman los importes de respuestas con código 0 verificadas en la vista de mora.',
       'Desde y Hasta filtran la generación de la presentación. Las fechas de aplicación y de movimiento se muestran en columnas separadas cuando están disponibles.',
       'El monto cobrado puede incluir cuota social.',
       'El total aplicado suma cada asiento verificable una sola vez.',
+      'El neto resta los impagos atribuibles registrados en el mismo mes calendario del asiento. Si la cuota tiene varios pagos posibles, la reversión queda por revisar.',
       'Detalle y resumen corresponden a la misma consulta y lista seleccionada. Excel incluye todo el resultado, no sólo la página visible.',
     ],
     advertencias: [],

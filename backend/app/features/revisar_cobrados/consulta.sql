@@ -142,6 +142,7 @@ WITH parametros AS (
     -- Sin enlace directo de respuesta a asiento, sólo se conservan coincidencias unívocas.
     SELECT r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo, r.cantidad, r.importe_grupo,
            m.idprestamoctacte, m.fechamovimiento, m.importe AS importe_aplicado,
+           m.idprestador, m.idprestamo, m.idcuota, d.periodohaber, d.numerodescuento,
            CASE WHEN TRUNC(d.fechaultact) = TRUNC(m.fechamovimiento)
                 THEN d.fechaultact END AS fecha_aplicacion,
            COUNT(*) OVER (PARTITION BY r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo) AS movimientos,
@@ -160,6 +161,47 @@ WITH parametros AS (
     WHERE m.fechamovimiento >= TRUNC(r.fechageneracion)
       AND m.fechamovimiento >= TRUNC(r.fecha_recepcion)
       AND TRUNC(m.fechamovimiento) = TRUNC(c.fecharecepcion)
+), impagos_mes AS (
+    -- El impago guarda su propio cobro, no el identificador del pago original.
+    -- Se busca el movimiento de la misma cuota y se descartan orígenes múltiples,
+    -- incluso si los otros pagos quedaron fuera de los filtros del reporte.
+    SELECT a.idprestamoctacte AS id_pago, a.importe_aplicado,
+           i.fechamovimiento, i.importe,
+           CASE WHEN ROUND(i.importe, 2) <= ROUND(a.importe_aplicado, 2) AND NOT EXISTS (
+               SELECT 1
+               FROM prestaprod.prestamocuentacorriente otro
+               LEFT JOIN prestaprod.cobrodetalle od ON od.idcobro = otro.idcobro AND od.idcobroreg = otro.idcobroreg
+               WHERE otro.idprestador = i.idprestador AND otro.idprestamo = i.idprestamo AND otro.idcuota = i.idcuota
+                 AND otro.idtipomovimiento IN (2, 5) AND otro.idestadoctacte = 1
+                 AND otro.idprestamoctacte <> a.idprestamoctacte
+                 AND (otro.fechamovimiento < i.fechamovimiento OR
+                      (otro.fechamovimiento = i.fechamovimiento AND otro.idprestamoctacte < i.idprestamoctacte))
+                 AND (od.periodohaber = di.periodohaber OR od.periodohaber IS NULL)
+                 AND (od.numerodescuento = di.numerodescuento OR od.numerodescuento IS NULL OR di.numerodescuento IS NULL)
+                 AND ROUND(otro.importe, 2) >= ROUND(i.importe, 2)
+           ) THEN 1 ELSE 0 END AS atribuible
+    FROM candidatas a
+    JOIN prestaprod.prestamocuentacorriente i
+      ON i.idprestador = a.idprestador AND i.idprestamo = a.idprestamo AND i.idcuota = a.idcuota
+     AND i.idtipomovimiento = 4 AND i.idestadoctacte = 1
+     AND (i.fechamovimiento > a.fechamovimiento OR
+          (i.fechamovimiento = a.fechamovimiento AND i.idprestamoctacte > a.idprestamoctacte))
+     AND i.fechamovimiento < ADD_MONTHS(TRUNC(a.fechamovimiento, 'MM'), 1)
+     AND ROUND(i.importe, 2) > 0
+    JOIN prestaprod.cobrodetalle di ON di.idcobro = i.idcobro AND di.idcobroreg = i.idcobroreg
+     AND di.periodohaber = a.periodohaber
+     AND (di.numerodescuento = a.numerodescuento OR di.numerodescuento IS NULL OR a.numerodescuento IS NULL)
+    WHERE a.movimientos = 1 AND a.respuestas = 1
+), reversiones_por_pago AS (
+    SELECT id_pago, COUNT(*) AS reversiones_mes,
+           MIN(fechamovimiento) AS primera_reversion_mes,
+           MAX(fechamovimiento) AS ultima_reversion_mes,
+           CASE WHEN SUM(CASE WHEN atribuible = 1 THEN ROUND(importe, 2) ELSE 0 END) <= ROUND(MAX(importe_aplicado), 2)
+                THEN SUM(CASE WHEN atribuible = 1 THEN ROUND(importe, 2) END) END AS importe_revertido_mes,
+           CASE WHEN SUM(CASE WHEN atribuible = 1 THEN ROUND(importe, 2) ELSE 0 END) > ROUND(MAX(importe_aplicado), 2)
+                THEN COUNT(*) ELSE COUNT(*) - SUM(atribuible) END AS reversiones_sin_atribuir
+    FROM impagos_mes
+    GROUP BY id_pago
 )
 SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) AS lista_cobro,
        r.id_lista, r.importe_cobrado, r.id_cobro, r.id_registro, r.idprestamo, r.idcuota,
@@ -171,11 +213,14 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        END AS importe_aplicado,
        r.dni, a.fechamovimiento AS fecha_movimiento,
        a.idprestamoctacte AS id_movimiento, a.importe_aplicado AS importe_movimiento,
-       r.estado_lote
+       r.estado_lote, CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_mes, 0) END AS reversiones_mes,
+       rv.primera_reversion_mes, rv.ultima_reversion_mes, rv.importe_revertido_mes,
+       CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_sin_atribuir, 0) END AS reversiones_sin_atribuir
 FROM reporte r
 LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo
     AND a.movimientos = 1 AND a.respuestas = 1
+LEFT JOIN reversiones_por_pago rv ON rv.id_pago = a.idprestamoctacte
 CROSS JOIN parametros p
 WHERE p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista
 ORDER BY r.banco, r.id_lista, r.fechageneracion, r.id_cobro, r.id_registro

@@ -47,13 +47,13 @@ def esperar(http, url):
 
 
 def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Decimal('75.27'),
-         importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3):
+         importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3, reversiones=(0, None, None, None, 0)):
     return (
         'BNA', 'BNA', lista, 1, importe, 2, registro, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
         datetime(2026, 11, 4, 12, 30) if movimiento else None,
         '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
-        movimiento, importe_movimiento, estado_lote,
+        movimiento, importe_movimiento, estado_lote, *reversiones,
     )
 
 
@@ -104,6 +104,15 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert b'00112233' in detalle_excel
         assert b'r="A2" t="inlineStr"' in detalle_excel
         assert b'r="B2" t="inlineStr"' in detalle_excel
+
+    filtro = http.post(URL, json={
+        'fecha_desde': '2026-11-03', 'fecha_hasta': '2026-11-05',
+        'periodo_haber': '202610', 'tipo_prestamo': "Tipo ' especial", 'solo_reversiones': True,
+    })
+    filtrado = esperar(http, f"{URL}/consultas/{filtro.json()['id']}").json()
+    assert filtrado['registros_detalle'] == 0
+    assert filtrado['filas'] == []
+    assert filtrado['registros'] == 51
 
 
 def test_validaciones_y_autenticacion():
@@ -252,9 +261,10 @@ def test_presentados_sin_estado_quedan_fuera_del_total_cobrado(monkeypatch):
 
 def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(monkeypatch):
     pendiente = 'BNA / BNA - 2'
+    reversiones = (3, datetime(2026, 11, 5), datetime(2026, 11, 6), Decimal('20.17'), 1)
     agrupadas = [
-        fila(Decimal('42.50'), importe_aplicado=None),
-        fila(Decimal('38.50'), importe_aplicado=None, registro=4),
+        fila(Decimal('42.50'), importe_aplicado=None, reversiones=reversiones),
+        fila(Decimal('38.50'), importe_aplicado=None, registro=4, reversiones=reversiones),
         fila(Decimal('200'), pendiente, movimiento=None, importe_aplicado=None,
              importe_movimiento=None, estado_lote=1),
     ]
@@ -271,6 +281,11 @@ def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(m
     datos = esperar(http, ruta + '?incluir_listas=true').json()
     assert datos['modo'] == 'aplicados'
     assert datos['aplicado'] == 7527
+    assert datos['revertido'] == 2017
+    assert datos['aplicado_neto'] == 5510
+    assert datos['movimientos_revertidos'] == datos['movimientos_reversion_sin_atribuir'] == 1
+    assert datos['listas'][0]['aplicado_neto'] == 5510
+    assert datos['filas'][1]['ultima_reversion_mes'] == '2026-11-06T00:00:00'
     assert datos['movimientos'] == 1
     assert datos['registros_aplicados'] == datos['sin_importe_individual'] == len(datos['filas']) == 2
     assert datos['listas'][1]['estado_imputacion'] == 'Respuesta leída, pendiente de imputación'
@@ -286,4 +301,6 @@ def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(m
     assert 'revisar-aplicados.xlsx' in descarga.headers['content-disposition']
     with ZipFile(BytesIO(descarga.content)) as libro:
         assert b'75.27' in libro.read('xl/worksheets/sheet2.xml')
+        assert b'20.17' in libro.read('xl/worksheets/sheet2.xml')
+        assert b'55.1' in libro.read('xl/worksheets/sheet2.xml')
         assert b'BNA / BNA - 2' not in libro.read('xl/worksheets/sheet3.xml')

@@ -15,6 +15,9 @@ interface ResumenLista {
   cobrado: number;
   registros_aplicados: number;
   aplicado: number | null;
+  revertido: number;
+  aplicado_neto: number | null;
+  movimientos_reversion_sin_atribuir: number;
   registros_sin_importe_individual: number;
   estado_imputacion: string;
 }
@@ -43,11 +46,16 @@ interface DatosCobrados {
   filas: Cobrado[];
   cantidad_listas: number;
   registros: number;
+  registros_detalle: number;
   cobrado: number;
   registros_aplicados: number;
   listas_aplicadas: number;
   movimientos: number;
   aplicado: number | null;
+  revertido: number;
+  aplicado_neto: number | null;
+  movimientos_revertidos: number;
+  movimientos_reversion_sin_atribuir: number;
   sin_importe_individual: number;
   listas?: ResumenLista[];
   pendientes?: ListaPendiente[];
@@ -86,7 +94,7 @@ function Paginacion({ pagina, paginas, ocupado, cambiar, detalle }: {
 
 export function RevisarCobradosPanel() {
   const [filtros, setFiltros] = useState({
-    periodo_haber: '', fecha_desde: '', fecha_hasta: '', tipo_prestamo: '', banco: '',
+    periodo_haber: '', fecha_desde: '', fecha_hasta: '', tipo_prestamo: '', banco: '', solo_reversiones: false,
   });
   const [tipos, setTipos] = useState<string[]>([]);
   const [cargandoTipos, setCargandoTipos] = useState(true);
@@ -137,7 +145,7 @@ export function RevisarCobradosPanel() {
     return [...opciones].sort().map(nombre => <option key={nombre} value={nombre}>{nombre}</option>);
   }, [listas, pendientes]);
   const esAplicados = resultado?.modo === 'aplicados';
-  const registrosDetalle = (esAplicados ? resultado?.registros_aplicados : resultado?.registros) ?? 0;
+  const registrosDetalle = resultado?.registros_detalle ?? (esAplicados ? resultado?.registros_aplicados : resultado?.registros) ?? 0;
   const paginas = Math.max(1, Math.ceil(registrosDetalle / POR_PAGINA));
   const paginasListas = Math.max(1, Math.ceil(listasVisibles.length / POR_PAGINA));
   const paginasPendientes = Math.max(1, Math.ceil(pendientesVisibles.length / POR_PAGINA));
@@ -187,6 +195,7 @@ export function RevisarCobradosPanel() {
         method: 'POST', signal: control.signal,
         body: JSON.stringify({
           modo: modoConsulta,
+          solo_reversiones: filtrosConsulta.solo_reversiones,
           periodo_haber: filtrosConsulta.periodo_haber || null,
           fecha_desde: filtrosConsulta.fecha_desde || null,
           fecha_hasta: filtrosConsulta.fecha_hasta || null,
@@ -299,6 +308,12 @@ export function RevisarCobradosPanel() {
         <button className="reportes-primario" type="submit" value="cobrados" disabled={ocupado}>Consultar cobrados</button>
         <button className="reportes-primario" type="submit" value="aplicados" disabled={ocupado}>Consultar aplicados</button>
       </div>
+      <div className="basis-full">
+        <label className="reportes-check">
+          <input type="checkbox" checked={filtros.solo_reversiones} disabled={filtrosBloqueados} onChange={e => cambiar({ solo_reversiones: e.target.checked })} />
+          Mostrar solo reversiones del mismo mes en el detalle
+        </label>
+      </div>
     </form>
     {haberDelRango && <p className="reportes-ayuda">
       El rango actual filtra por fecha de generación.{' '}
@@ -318,6 +333,8 @@ export function RevisarCobradosPanel() {
           <div><span>Movimientos verificados</span><strong>{resultado.movimientos.toLocaleString('es-AR')}</strong></div>
           <div><span>Listas con imputaciones</span><strong>{resultado.listas_aplicadas.toLocaleString('es-AR')}</strong></div>
           <div><span>Total aplicado verificable</span><strong>{resultado.aplicado === null ? 'Sin verificar' : formatMoney(resultado.aplicado)}</strong></div>
+          <div><span>Revertido verificable en el mes</span><strong>{resultado.aplicado == null || resultado.revertido == null ? 'Sin verificar' : formatMoney(resultado.revertido)}</strong></div>
+          <div><span>Aplicado neto verificable</span><strong>{resultado.aplicado_neto == null ? 'Sin verificar' : formatMoney(resultado.aplicado_neto)}</strong></div>
         </> : <>
           <div><span>Registros cobrados</span><strong>{resultado.registros.toLocaleString('es-AR')}</strong></div>
           <div><span>Listas con cobros</span><strong>{resultado.cantidad_listas.toLocaleString('es-AR')}</strong></div>
@@ -328,6 +345,12 @@ export function RevisarCobradosPanel() {
           <div><span>{esAplicados ? 'Importe presentado a revisar' : 'Importe presentado sin confirmación'}</span><strong>{formatMoney(importeSinConfirmacion)}</strong></div>
         </>}
       </div>
+      {resultado.movimientos_revertidos > 0 && <p className="reportes-ayuda">
+        Movimientos afectados por reversiones del mismo mes · {resultado.movimientos_revertidos.toLocaleString('es-AR')}.
+      </p>}
+      {resultado.movimientos_reversion_sin_atribuir > 0 && <p className="reportes-advertencia" role="status">
+        Movimientos con impagos por revisar · {resultado.movimientos_reversion_sin_atribuir.toLocaleString('es-AR')}. El neto solo resta las reversiones que se pudieron vincular al asiento.
+      </p>}
       {esAplicados && resultado.sin_importe_individual > 0 && <p className="reportes-ayuda">
         El importe aplicado queda sin desglosar en {resultado.sin_importe_individual.toLocaleString('es-AR')} de los registros. Cada asiento se suma una sola vez.
       </p>}
@@ -390,6 +413,16 @@ export function RevisarCobradosPanel() {
               <thead><tr>{columnas.map(c => <th key={c.key} scope="col">{c.titulo}</th>)}</tr></thead>
               <tbody>
                 {resultado.filas.map((f, i) => <tr key={`${pagina}-${i}`}>{columnas.map(c => {
+                  if (c.key === 'reversiones_mes') {
+                    if (f.id_movimiento == null) return <td key={c.key}>Sin imputación verificada</td>;
+                    if (!f.reversiones_mes) return <td key={c.key}>Sin reversión vinculada</td>;
+                    const sinAtribuir = f.reversiones_sin_atribuir ?? 0;
+                    const atribuibles = f.reversiones_mes - sinAtribuir;
+                    return <td key={c.key}>
+                      {atribuibles > 0 && <span className="reportes-estado bg-red-50 text-red-800">Reversiones verificadas · {atribuibles}</span>}
+                      {sinAtribuir > 0 && <p>Impagos sin atribuir · {sinAtribuir}</p>}
+                    </td>;
+                  }
                   const valor = f[c.key as keyof Cobrado];
                   let contenido = valor == null || valor === '' ? 'No disponible' : String(valor);
                   if (valor != null && valor !== '') {
@@ -398,7 +431,11 @@ export function RevisarCobradosPanel() {
                   }
                   return <td key={c.key}>{contenido}</td>;
                 })}</tr>)}
-                {!resultado.filas.length && <tr><td colSpan={columnas.length} className="reportes-sin-datos">{esAplicados ? 'No hay imputaciones verificables con estos filtros.' : 'No se encontraron cobros con estos filtros.'}</td></tr>}
+                {!resultado.filas.length && <tr><td colSpan={columnas.length} className="reportes-sin-datos">{
+                  filtros.solo_reversiones
+                    ? 'No se encontraron reversiones del mismo mes con estos filtros.'
+                    : esAplicados ? 'No hay imputaciones verificables con estos filtros.' : 'No se encontraron cobros con estos filtros.'
+                }</td></tr>}
               </tbody>
             </table>
           </div>
@@ -415,7 +452,12 @@ export function RevisarCobradosPanel() {
                     <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-blue-700 underline" disabled={ocupado} onClick={() => void cargarPagina(1, f.lista)}>{f.lista}</button>
                     <p>{f.estado_imputacion} · {f.registros_aplicados}/{f.registros} registros</p>
                   </td>
-                  <td className="reportes-numerico">{esAplicados ? (f.aplicado === null ? 'Sin verificar' : formatMoney(f.aplicado)) : formatMoney(f.cobrado)}</td>
+                  <td className="reportes-numerico">
+                    {esAplicados ? (f.aplicado === null ? 'Sin verificar' : formatMoney(f.aplicado)) : formatMoney(f.cobrado)}
+                    {esAplicados && f.revertido > 0 && <p className="text-red-800">Revertido · {formatMoney(f.revertido)}</p>}
+                    {esAplicados && f.revertido > 0 && f.aplicado_neto !== null && <p>Neto · {formatMoney(f.aplicado_neto)}</p>}
+                    {f.movimientos_reversion_sin_atribuir > 0 && <p>Impagos por revisar</p>}
+                  </td>
                 </tr>
               )}</tbody>
             </table>
