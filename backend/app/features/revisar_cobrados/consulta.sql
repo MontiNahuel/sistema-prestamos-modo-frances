@@ -215,7 +215,8 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        a.idprestamoctacte AS id_movimiento, a.importe_aplicado AS importe_movimiento,
        r.estado_lote, CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_mes, 0) END AS reversiones_mes,
        rv.primera_reversion_mes, rv.ultima_reversion_mes, rv.importe_revertido_mes,
-       CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_sin_atribuir, 0) END AS reversiones_sin_atribuir
+       CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_sin_atribuir, 0) END AS reversiones_sin_atribuir,
+       r.idprestador
 FROM reporte r
 LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo

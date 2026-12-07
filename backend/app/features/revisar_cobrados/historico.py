@@ -116,7 +116,7 @@ def _convertir(fila):
     (origen, banco, lista, id_lista, importe, id_cobro, id_registro, prestamo, cuota,
      periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento,
      id_movimiento, importe_movimiento, estado_lote, reversiones_mes, primera_reversion, ultima_reversion,
-     importe_revertido, reversiones_sin_atribuir) = fila
+     importe_revertido, reversiones_sin_atribuir, idprestador) = fila
     if importe is None:
         raise ValueError('Oracle devolvió un cobro sin importe')
     return (
@@ -128,6 +128,7 @@ def _convertir(fila):
         reversiones_mes, primera_reversion.isoformat() if primera_reversion else None,
         ultima_reversion.isoformat() if ultima_reversion else None,
         _centavos(importe_revertido) if importe_revertido is not None else None, reversiones_sin_atribuir,
+        idprestador,
     )
 
 
@@ -156,7 +157,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     dni TEXT, fecha_movimiento TEXT, id_movimiento INTEGER,
                     importe_movimiento_centavos INTEGER, estado_lote INTEGER,
                     reversiones_mes INTEGER, primera_reversion_mes TEXT, ultima_reversion_mes TEXT,
-                    importe_revertido_mes_centavos INTEGER, reversiones_sin_atribuir INTEGER
+                    importe_revertido_mes_centavos INTEGER, reversiones_sin_atribuir INTEGER,
+                    idprestador INTEGER
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -165,13 +167,18 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 27) + ')',
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 28) + ')',
                         map(_convertir, lote),
                     )
             _verificar_vigencia(consulta)
             db.executescript('''
                 CREATE INDEX ix_detalle_lista ON detalle(lista_cobro);
                 CREATE INDEX ix_detalle_aplicado ON detalle(lista_cobro) WHERE id_movimiento IS NOT NULL;
+                CREATE TABLE cuotas_revertidas AS
+                SELECT DISTINCT lista_cobro AS lista, idprestador, idprestamo, idcuota
+                FROM detalle
+                WHERE importe_revertido_mes_centavos IS NOT NULL
+                  AND idprestador IS NOT NULL AND idprestamo IS NOT NULL AND idcuota IS NOT NULL;
                 CREATE TABLE listas AS
                 WITH movimientos AS (
                     SELECT lista_cobro, COUNT(*) AS movimientos, SUM(importe) AS aplicado,
@@ -189,6 +196,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                        SUM(d.importe_cobrado_centavos) AS cobrado,
                        COUNT(d.id_movimiento) AS registros_aplicados,
                        COUNT(CASE WHEN d.reversiones_mes > 0 THEN 1 END) AS registros_con_reversion,
+                       COALESCE(cr.cantidad, 0) AS cuotas_revertidas,
                        COALESCE(m.movimientos, 0) AS movimientos, m.aplicado,
                        COALESCE(m.movimientos_revertidos, 0) AS movimientos_revertidos,
                        COALESCE(m.revertido, 0) AS revertido,
@@ -202,6 +210,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                                 THEN 'Respuesta leída, pendiente de imputación'
                             ELSE 'Sin imputación verificable' END AS estado_imputacion
                 FROM detalle d LEFT JOIN movimientos m ON m.lista_cobro = d.lista_cobro
+                LEFT JOIN (SELECT lista, COUNT(*) AS cantidad FROM cuotas_revertidas GROUP BY lista) cr
+                    ON cr.lista = d.lista_cobro
                 GROUP BY d.lista_cobro;
                 CREATE UNIQUE INDEX ix_listas ON listas(lista);
                 CREATE TABLE detalle_pendiente (
@@ -290,6 +300,10 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
                FROM listas'''
             + where_pendientes, params,
         ).fetchone()
+        cuotas_revertidas = db.execute(
+            'SELECT COUNT(*) FROM (SELECT DISTINCT idprestador, idprestamo, idcuota FROM cuotas_revertidas'
+            + where_pendientes + ')', params,
+        ).fetchone()[0]
         filas_pendientes = db.execute(
             f'SELECT * FROM detalle_pendiente{where_pendientes} ORDER BY rowid LIMIT ? OFFSET ?',
             (*params, TAMANIO_PAGINA, (pagina_pendiente - 1) * TAMANIO_PAGINA),
@@ -299,7 +313,7 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             columna_detalle = 'registros_con_reversion'
         respuesta = {
             'estado': 'lista', 'modo': consulta.modo, 'filas': [dict(f) for f in filas], 'generado': consulta.generado,
-            **dict(resumen), 'registros_detalle': resumen[columna_detalle],
+            **dict(resumen), 'registros_detalle': resumen[columna_detalle], 'cuotas_revertidas': cuotas_revertidas,
             'filas_pendientes': [dict(f) for f in filas_pendientes],
         }
         if incluir_listas:
@@ -397,13 +411,13 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
 
             resumen = libro.add_worksheet('Estado por lista')
             resumen.set_column(0, 0, 34)
-            resumen.set_column(1, 11, 25)
+            resumen.set_column(1, 12, 25)
             resumen.set_column(7, 7, 42)
             resumen.freeze_panes(1, 0)
             resumen.write_row(0, 0, ['Lista', 'Registros cobrados', 'Cobrado', 'Registros aplicados',
                                       'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación',
                                       'Movimientos revertidos', 'Revertido verificable del mes', 'Aplicado neto verificable',
-                                      'Movimientos con impagos sin atribuir'], cabecera)
+                                      'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada'], cabecera)
             grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
             for i, grupo in enumerate(grupos, 1):
                 resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
@@ -417,6 +431,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     resumen.write_number(i, 9, grupo['revertido'] / 100, dinero)
                     resumen.write_number(i, 10, grupo['aplicado_neto'] / 100, dinero)
                 resumen.write_number(i, 11, grupo['movimientos_reversion_sin_atribuir'])
+                resumen.write_number(i, 12, grupo['cuotas_revertidas'])
 
             hoja = None
             for i, valores in enumerate(db.execute(f'SELECT * FROM detalle{where} ORDER BY rowid', params)):

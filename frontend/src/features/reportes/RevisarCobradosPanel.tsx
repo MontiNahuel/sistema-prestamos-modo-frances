@@ -14,6 +14,7 @@ interface ResumenLista {
   registros: number;
   cobrado: number;
   registros_aplicados: number;
+  cuotas_revertidas: number;
   aplicado: number | null;
   revertido: number;
   aplicado_neto: number | null;
@@ -55,6 +56,7 @@ interface DatosCobrados {
   revertido: number;
   aplicado_neto: number | null;
   movimientos_revertidos: number;
+  cuotas_revertidas: number;
   movimientos_reversion_sin_atribuir: number;
   sin_importe_individual: number;
   listas?: ResumenLista[];
@@ -442,7 +444,14 @@ export function RevisarCobradosPanel() {
           {registrosDetalle > 0 && <Paginacion pagina={pagina} paginas={paginas} ocupado={ocupado} cambiar={n => void cargarPagina(n)} detalle />}
         </div>
         {listasVisibles.length > 0 && <aside className="reportes-resultado min-w-0" aria-label="Estado por lista con cobros">
-          <div className="reportes-barra"><h3>Estado por lista con cobros</h3></div>
+          <div className="reportes-barra">
+            <div>
+              <h3>Estado por lista con cobros</h3>
+              {resultado.cuotas_revertidas != null && <p>
+                Cuotas únicas con reversión verificada · <strong>{resultado.cuotas_revertidas.toLocaleString('es-AR')}</strong>
+              </p>}
+            </div>
+          </div>
           <div className="reportes-tabla" tabIndex={0}>
             <table>
               <thead><tr><th scope="col">Lista / Imputación</th><th scope="col">{esAplicados ? 'Aplicado' : 'Cobrado'}</th></tr></thead>
@@ -451,6 +460,9 @@ export function RevisarCobradosPanel() {
                   <td className="whitespace-normal min-w-40">
                     <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-blue-700 underline" disabled={ocupado} onClick={() => void cargarPagina(1, f.lista)}>{f.lista}</button>
                     <p>{f.estado_imputacion} · {f.registros_aplicados}/{f.registros} registros</p>
+                    {f.cuotas_revertidas != null && <p className={f.cuotas_revertidas > 0 ? 'font-semibold text-red-800' : undefined}>
+                      Cuotas con reversión · {f.cuotas_revertidas.toLocaleString('es-AR')}
+                    </p>}
                   </td>
                   <td className="reportes-numerico">
                     {esAplicados ? (f.aplicado === null ? 'Sin verificar' : formatMoney(f.aplicado)) : formatMoney(f.cobrado)}

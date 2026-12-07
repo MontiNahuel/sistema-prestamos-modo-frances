@@ -47,13 +47,14 @@ def esperar(http, url):
 
 
 def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Decimal('75.27'),
-         importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3, reversiones=(0, None, None, None, 0)):
+         importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3, reversiones=(0, None, None, None, 0),
+         prestador=66):
     return (
         'BNA', 'BNA', lista, 1, importe, 2, registro, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
         datetime(2026, 11, 4, 12, 30) if movimiento else None,
         '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
-        movimiento, importe_movimiento, estado_lote, *reversiones,
+        movimiento, importe_movimiento, estado_lote, *reversiones, prestador,
     )
 
 
@@ -284,6 +285,7 @@ def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(m
     assert datos['revertido'] == 2017
     assert datos['aplicado_neto'] == 5510
     assert datos['movimientos_revertidos'] == datos['movimientos_reversion_sin_atribuir'] == 1
+    assert datos['cuotas_revertidas'] == datos['listas'][0]['cuotas_revertidas'] == 1
     assert datos['listas'][0]['aplicado_neto'] == 5510
     assert datos['filas'][1]['ultima_reversion_mes'] == '2026-11-06T00:00:00'
     assert datos['movimientos'] == 1
@@ -293,6 +295,7 @@ def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(m
     assert filtrados['filas'] == []
     assert filtrados['aplicado'] is None
     assert filtrados['cobrado'] == 20000
+    assert filtrados['cuotas_revertidas'] == 0
 
     excel = ruta + '/excel'
     assert http.post(excel).status_code == 202
@@ -303,4 +306,33 @@ def test_aplicados_suma_movimiento_agrupado_una_vez_y_reporta_lote_sin_imputar(m
         assert b'75.27' in libro.read('xl/worksheets/sheet2.xml')
         assert b'20.17' in libro.read('xl/worksheets/sheet2.xml')
         assert b'55.1' in libro.read('xl/worksheets/sheet2.xml')
+        assert b'r="M2"><v>1</v>' in libro.read('xl/worksheets/sheet2.xml')
         assert b'BNA / BNA - 2' not in libro.read('xl/worksheets/sheet3.xml')
+
+
+def test_cuotas_revertidas_son_unicas_entre_movimientos_y_listas(monkeypatch):
+    segunda = 'BNA / BNA - 2'
+    fecha = datetime(2026, 11, 5)
+    verificada = (1, fecha, fecha, Decimal('20'), 0)
+    ambigua = (1, fecha, fecha, None, 1)
+    filas = [
+        fila(Decimal('100'), movimiento=10, reversiones=verificada),
+        fila(Decimal('100'), movimiento=11, reversiones=verificada),
+        fila(Decimal('100'), segunda, movimiento=12, reversiones=verificada),
+        fila(Decimal('100'), segunda, movimiento=13, reversiones=verificada, prestador=67),
+        fila(Decimal('100'), segunda, movimiento=14, reversiones=ambigua, prestador=68),
+    ]
+
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        lotes = iter([filas, []])
+        yield SimpleNamespace(fetchmany=lambda size: next(lotes))
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    id_consulta = http.post(URL, json={'banco_id': 0}).json()['id']
+    ruta = f'{URL}/consultas/{id_consulta}'
+    datos = esperar(http, ruta + '?incluir_listas=true').json()
+    assert datos['cuotas_revertidas'] == 2
+    assert [lista['cuotas_revertidas'] for lista in datos['listas']] == [1, 2]
+    assert http.get(ruta, params={'lista': segunda}).json()['cuotas_revertidas'] == 2
