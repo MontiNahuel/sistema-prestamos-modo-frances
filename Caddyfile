@@ -1,71 +1,48 @@
+{
+	auto_https off
+	servers {
+		trusted_proxies static 10.16.1.15/32 172.16.0.0/12
+		trusted_proxies_strict
+	}
+}
+
+# ==============================================================================
+# Caddyfile — Sistema de Prestamos (https://administracionextra.asistodo.com.ar — :8088)
+# Capa 2 (SPA + Allowlist API) detras de Nginx (Capa 1 - 10.16.1.15)
+# ==============================================================================
+
 :8088 {
-    # Raíz del sitio estático (Frontend React Vite)
-    root * /srv/dist
+	encode zstd gzip
 
-    # =========================================================================
-    # BUENAS PRÁCTICAS DE SEGURIDAD - HEADERS HTTP
-    # =========================================================================
-    header {
-        # Ocultamiento del encabezado de identificación del servidor web
-        -Server
+	# Capa 2 (Caddy): headers especificos de la aplicacion y ocultamiento de firma.
+	# Headers de perimetro/transporte, rate-limit, sondas y limite de body quedan en Nginx (Capa 1).
+	header {
+		-Server
+		-X-Powered-By
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
 
-        # Prevención de MIME-sniffing
-        X-Content-Type-Options "nosniff"
+	# Defensa pasiva minima ante acceso directo
+	@hidden path */.* .*
+	respond @hidden 404
 
-        # Protección contra ataques de Clickjacking
-        X-Frame-Options "DENY"
+	# Proxy inverso explicito hacia FastAPI (preserva IP real y HTTPS desde Nginx)
+	@backend path /api/* /docs* /redoc* /openapi.json
+	handle @backend {
+		reverse_proxy backend:8001
+	}
 
-        # Control de fuga de información en la cabecera Referer
-        Referrer-Policy "strict-origin-when-cross-origin"
+	# Frontend SPA (React/Vite)
+	handle {
+		root * /srv/dist
 
-        # Restricción de APIs sensibles del navegador
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-    }
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
 
-    # =========================================================================
-    # MITIGACIÓN DoS / LÍMITE DE BODY
-    # =========================================================================
-    request_body {
-        max_size 10MB
-    }
+		@no_cache path / /index.html /sw.js /service-worker.js /manifest.json /manifest.webmanifest
+		header @no_cache Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
 
-    # =========================================================================
-    # BLOQUEO DE ARCHIVOS Y DIRECTORIOS OCULTOS (.env, .git, etc.)
-    # =========================================================================
-    @hidden path */.*
-    respond @hidden 404
-
-    # Compresión moderna para optimizar ancho de banda
-    encode zstd gzip
-
-    # =========================================================================
-    # PROXY INVERSO EXPLÍCITO A FASTAPI (BACKEND)
-    # =========================================================================
-    handle /api/* {
-        reverse_proxy backend:8001 {
-            header_up X-Real-IP {remote_host}
-            header_up X-Forwarded-For {remote_host}
-            header_up X-Forwarded-Proto {scheme}
-        }
-    }
-
-    handle /docs* {
-        reverse_proxy backend:8001
-    }
-
-    handle /redoc* {
-        reverse_proxy backend:8001
-    }
-
-    handle /openapi.json {
-        reverse_proxy backend:8001
-    }
-
-    # =========================================================================
-    # FRONTEND (SPA REACT VITE)
-    # =========================================================================
-    handle {
-        try_files {path} /index.html
-        file_server
-    }
+		try_files {path} /index.html
+		file_server
+	}
 }
