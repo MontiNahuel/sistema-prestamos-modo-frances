@@ -6,7 +6,8 @@ export type TipoReporteExtra =
   | 'catalinas-conciliacion'
   | 'catalinas-control-simple'
   | 'catalinas-lotes'
-  | 'amsesa-personas';
+  | 'amsesa-personas'
+  | 'impagos';
 
 export interface DefinicionReporteExtra {
   id: TipoReporteExtra;
@@ -57,6 +58,12 @@ export const TIPOS_REPORTE_EXTRA: DefinicionReporteExtra[] = [
     descripcion:
       'Cruza un Excel con documento_nro o idsocio contra prestaprod.persona (y cooprod.socio), separa normales, repetidos y no encontrados, y exporta IdPersona a Excel.',
     origen: 'Excel + Oracle prestaprod.persona (solo lectura)',
+  },
+  {
+    id: 'impagos',
+    titulo: 'Listado de impagos',
+    descripcion: 'Consulta los impagos e impagos manuales registrados por préstamo y cuota.',
+    origen: 'Oracle DB (prestaprod)',
   },
 ];
 

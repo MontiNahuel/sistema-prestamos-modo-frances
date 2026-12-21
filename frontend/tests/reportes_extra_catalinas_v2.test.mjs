@@ -33,7 +33,7 @@ import {
 import { TIPOS_REPORTE_EXTRA } from '../src/features/reportes_extra/reportesExtra.ts';
 import { agregarTablaExcel } from '../src/features/reportes/exportarReporte.ts';
 
-test('TIPOS_REPORTE_EXTRA expone los 5 reportes modulares de Catalinas', () => {
+test('TIPOS_REPORTE_EXTRA expone Catalinas, Amsesa e impagos en el selector', () => {
   assert.deepEqual(
     TIPOS_REPORTE_EXTRA.map((t) => t.id),
     [
@@ -42,6 +42,8 @@ test('TIPOS_REPORTE_EXTRA expone los 5 reportes modulares de Catalinas', () => {
       'catalinas-conciliacion',
       'catalinas-control-simple',
       'catalinas-lotes',
+      'amsesa-personas',
+      'impagos',
     ]
   );
 });

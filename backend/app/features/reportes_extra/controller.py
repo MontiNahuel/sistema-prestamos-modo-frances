@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 
+from app.features.auth.controller import obtener_perfil_verificado
 from app.features.reportes_extra.amsesa_personas_schemas import (
     AmsesaBuscarPersonasRequest,
     AmsesaBuscarPersonasResponse,
@@ -34,6 +35,7 @@ from app.features.reportes_extra.catalinas_schemas import (
     CatalinasConciliacionRequest,
     CatalinasConciliacionResponse,
 )
+from app.features.reportes_extra.impagos_service import FiltrosImpagos, ImpagoFila, listar_impagos
 from app.features.reportes_extra.schemas import (
     ReporteExtraCatalinasRequest,
     ReporteExtraCatalinasResponse,
@@ -41,6 +43,12 @@ from app.features.reportes_extra.schemas import (
 from app.features.reportes_extra.service import ReportesExtraService
 
 router = APIRouter(prefix="/reportes-extra", tags=["Reportes Extra"])
+
+
+@router.post("/impagos", response_model=list[ImpagoFila], dependencies=[Depends(obtener_perfil_verificado)])
+def consultar_impagos(filtros: FiltrosImpagos) -> list[ImpagoFila]:
+    """Consulta los impagos e impagos manuales registrados en Oracle."""
+    return listar_impagos(filtros)
 
 
 def get_reportes_extra_service() -> ReportesExtraService:

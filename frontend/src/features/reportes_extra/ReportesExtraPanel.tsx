@@ -8,6 +8,7 @@ import { CatalinasCarteraView } from './CatalinasCarteraView';
 import { CatalinasConciliacionView } from './CatalinasConciliacionView';
 import { CatalinasControlSimpleView } from './CatalinasControlSimpleView';
 import { CatalinasLotesView } from './CatalinasLotesView';
+import { ImpagosView } from './ImpagosView';
 import {
   claseBadgeEstadoCatalinas,
   clasificarEstadoCatalinas,
@@ -274,6 +275,8 @@ export function ReportesExtraPanel() {
       {tipoReporte === 'amsesa-personas' && (
         <AmsesaPersonasView selectorReporte={selectorReporte} />
       )}
+
+      {tipoReporte === 'impagos' && <ImpagosView selectorReporte={selectorReporte} />}
 
       {tipoReporte === 'catalinas-cobros' && error && <div className="reportes-error">{error}</div>}
 
