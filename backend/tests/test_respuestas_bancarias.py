@@ -256,6 +256,36 @@ def test_cobro_manual_despues_de_parcial_no_descuenta_capital_dos_veces(db):
     assert sum(m['montoPesos'] for m in cc['movimientos']) == 124.2
 
 
+def test_reporte_cobranzas_expone_abono_y_cobro_manual_sin_rechazos(db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.core.database import get_db
+    from app.features.prestamos.controller import get_prestamo_service, router
+    from app.features.respuestas_bancarias.controller import operador
+
+    aplicar(RespuestasService(db), 'BAPRO', bapro(db, (6210, 6210), ('', 'R10')))
+    get_prestamo_service(db).pagar_cuota('prestamo-1', 1, usuario_operador='operador-prueba')
+    db.expire_all()
+    api = FastAPI()
+    api.include_router(router)
+    api.dependency_overrides[get_db] = lambda: db
+    with TestClient(api) as client:
+        assert client.get('/prestamos/cobranzas').status_code == 401
+        api.dependency_overrides[operador] = lambda: 'operador-prueba'
+        respuesta = client.get('/prestamos/cobranzas?limit=1')
+        assert respuesta.status_code == 200, respuesta.text
+        [prestamo] = respuesta.json()
+        [cuota] = prestamo['cuotas']
+        [abono] = cuota['cobros_bancarios']
+        assert abono['fecha_cobro'] == FECHA.isoformat()
+        assert abono['cobrado_centavos'] == 6210
+        assert abono['capital_centavos'] == 5000
+        [manual] = prestamo['cobros_manuales']
+        assert manual['cuota_numero'] == 1
+        assert manual['monto_centavos'] == 6210
+        assert client.get('/prestamos/cobranzas?limit=1&offset=1').json() == []
+
+
 def test_cancelado_no_admite_cobro(db):
     data = bapro(db)
     db.get(Prestamo, 'prestamo-1').estado = 'CANCELADO'

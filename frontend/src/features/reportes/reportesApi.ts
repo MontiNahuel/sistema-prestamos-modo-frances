@@ -3,14 +3,19 @@ import type { Prestamo } from '../../types/prestamo';
 import { apiClient } from '../../services/api/client.ts';
 
 /** Lee todas las páginas; nunca entrega un total parcial si falla una página o un detalle. */
-export async function cargarCartera(signal: AbortSignal, progreso: (cantidad: number) => void): Promise<Prestamo[]> {
+export async function cargarCartera(signal: AbortSignal, progreso: (cantidad: number) => void, incluirCobranzas = false): Promise<Prestamo[]> {
   const prestamos: Prestamo[] = [];
   const vistos = new Set<string>();
   const limit = 500;
+  const endpoint = incluirCobranzas ? '/api/v1/prestamos/cobranzas' : '/api/v1/prestamos';
   for (let offset = 0; ; offset += limit) {
-    const pagina = await apiClient<Prestamo[]>(`/api/v1/prestamos?limit=${limit}&offset=${offset}`, { signal });
+    const pagina = await apiClient<Prestamo[]>(`${endpoint}?limit=${limit}&offset=${offset}`, { signal });
     if (!Array.isArray(pagina)) throw new Error('La API no devolvió un listado de préstamos válido.');
     for (const p of pagina) {
+      if (incluirCobranzas && (!Array.isArray(p.cobros_manuales) || !Array.isArray(p.cuotas)
+        || p.cuotas.some(c => !Array.isArray(c.cobros_bancarios)))) {
+        throw new Error('La API no devolvió el detalle de los cobros por cuota.');
+      }
       if (vistos.has(p.id)) throw new Error('La cartera cambió mientras se consultaba. Volvé a consultar para obtener totales completos.');
       vistos.add(p.id);
       prestamos.push(p);

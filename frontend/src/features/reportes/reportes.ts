@@ -88,6 +88,47 @@ function identidad(p: Prestamo): Record<string, Valor> {
   return { asociado: p.persona_nombre || `Asociado #${p.persona_id}`, documento: p.persona_doc || null, personaId: p.persona_id, numeroPrestamo: p.numero_prestamo, prestamo: p.id };
 }
 
+interface MovimientoCobranza {
+  cuota: CuotaPrestamo;
+  fecha: string | null;
+  importe: number | null;
+  desglose: [number, number, number, number] | null;
+  medio: string | null;
+  parcial: boolean;
+}
+
+/** Usa los abonos de la rendición y concilia el remanente con la auditoría de cobro manual. */
+function movimientosCuota(cuota: CuotaPrestamo, manuales: NonNullable<Prestamo['cobros_manuales']>): MovimientoCobranza[] {
+  const bancos = cuota.cobros_bancarios ?? [];
+  const movimientos = bancos.map((b): MovimientoCobranza => ({
+    cuota, fecha: b.fecha_cobro, importe: b.cobrado_centavos, medio: b.banco,
+    desglose: [b.capital_centavos, b.interes_centavos, b.iva_centavos, b.costo_operativo_centavos],
+    parcial: b.saldo_cuota_centavos > 0,
+  }));
+  const remanente = cuota.monto_pagado_centavos - bancos.reduce((sum, b) => sum + b.cobrado_centavos, 0);
+  if (remanente <= 0) return movimientos;
+
+  const coincideManual = manuales.length === 1 && manuales[0].monto_centavos === remanente;
+  const pagoCompleto = completo(cuota);
+  const importe = coincideManual || (bancos.length === 0 && pagoCompleto) ? remanente : null;
+  const partes: MovimientoCobranza['desglose'] = pagoCompleto && importe !== null ? [
+    cuota.capital_centavos - bancos.reduce((sum, b) => sum + b.capital_centavos, 0),
+    cuota.interes_centavos - bancos.reduce((sum, b) => sum + b.interes_centavos, 0),
+    cuota.iva_interes_centavos - bancos.reduce((sum, b) => sum + b.iva_centavos, 0),
+    (cuota.costo_operativo_centavos ?? 0) - bancos.reduce((sum, b) => sum + b.costo_operativo_centavos, 0),
+  ] : null;
+  movimientos.push({
+    cuota, fecha: cuota.fecha_pago ?? (coincideManual ? manuales[0].fecha_registro : null),
+    importe, desglose: partes, medio: coincideManual ? 'Manual' : null, parcial: !pagoCompleto,
+  });
+  return movimientos;
+}
+
+/** Busca nombres sin tildes y acepta las palabras en cualquier orden. */
+function normalizarBusqueda(valor: string): string {
+  return valor.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es');
+}
+
 export function construirReporte(
   prestamos: Prestamo[],
   f: FiltrosReporte,
@@ -101,10 +142,19 @@ export function construirReporte(
     return Boolean(dia && dia >= f.desde && dia <= f.hasta);
   };
   const buscar = f.buscar.trim().toLocaleLowerCase('es');
+  const palabrasCobranza = normalizarBusqueda(buscar).split(/\s+/).filter(Boolean);
   const numeroPrestamo = f.numeroPrestamo.trim();
-  const cartera = prestamos.filter(p => (!f.estadoPrestamo || p.estado === f.estadoPrestamo)
-    && (!numeroPrestamo || String(p.numero_prestamo) === numeroPrestamo)
-    && (!buscar || [p.persona_nombre, p.persona_doc, p.id, String(p.persona_id)].some(v => v?.toLocaleLowerCase('es').includes(buscar))));
+  const cartera = prestamos.filter(p => {
+    if (f.estadoPrestamo && p.estado !== f.estadoPrestamo) return false;
+    if (numeroPrestamo && String(p.numero_prestamo) !== numeroPrestamo) return false;
+    if (!buscar) return true;
+    const campos = [p.persona_nombre, p.persona_doc, p.id, String(p.persona_id)];
+    if (f.tipo === 'cobranzas') {
+      return [...campos, String(p.numero_prestamo)].some(v =>
+        v && palabrasCobranza.every(palabra => normalizarBusqueda(v).includes(palabra)));
+    }
+    return campos.some(v => v?.toLocaleLowerCase('es').includes(buscar));
+  });
   const filas: Reporte['filas'] = [];
   const advertencias: string[] = [];
   let columnas: Columna[];
@@ -374,31 +424,63 @@ export function construirReporte(
     notas.push('Total a devolver registrado: importe contractual guardado en el sistema. No acredita la inclusión de gastos administrativos. CFT no disponible no equivale a cero y no se reemplaza por la tasa de interés.');
   } else {
     columnas = [fecha('cobranza', 'Fecha cobranza'), ...identificacion, numero('cuota', 'Cuota imputada'), dinero('importe', 'Importe cobrado'), dinero('capital', 'Aplicado a capital'), dinero('interes', 'Aplicado a intereses'), dinero('iva', 'Aplicado a IVA'), dinero('otros', 'Otros conceptos'), { key: 'medio', titulo: 'Medio de pago' }, dinero('saldo', 'Capital pendiente tras pago'), { key: 'estado', titulo: 'Estado cuota actual' }, { key: 'tipoPago', titulo: 'Tipo de pago' }];
+    let sinFecha = 0;
     for (const p of cartera) {
       const cuotas = p.cuotas ?? [];
-      const pagos = cuotas.filter(c => c.fecha_pago && c.monto_pagado_centavos > 0).sort((a, b) => instante(a.fecha_pago!) - instante(b.fecha_pago!));
-      const conciliado = pagos.every(completo)
-        && cuotas.every(c => c.monto_pagado_centavos === 0 || Boolean(c.fecha_pago))
-        && p.total_capital_centavos - pagos.reduce((sum, c) => sum + c.capital_centavos, 0) === p.saldo_deudor_actual_centavos;
-      for (const c of pagos) {
-        const estado = estadoCuota(c, hoy);
-        if (!enPeriodo(c.fecha_pago) || (f.estadoCuota && estado !== f.estadoCuota)) continue;
-        const aplicado = completo(c);
-        const costoOp = c.costo_operativo_centavos ?? 0;
-        const desglosable = aplicado && c.capital_centavos + c.interes_centavos + c.iva_interes_centavos + costoOp === c.monto_pagado_centavos;
-        const anticipo = c.fecha_vencimiento && fechaArgentina(c.fecha_pago) < c.fecha_vencimiento;
-        const saldo = conciliado ? p.total_capital_centavos - pagos.filter(x => instante(x.fecha_pago!) <= instante(c.fecha_pago!)).reduce((sum, x) => sum + x.capital_centavos, 0) : null;
-        filas.push({ ...identidad(p), cobranza: fechaArgentina(c.fecha_pago), cuota: c.numero_cuota,
-          importe: aplicado ? c.monto_pagado_centavos : null, capital: desglosable ? c.capital_centavos : null, interes: desglosable ? c.interes_centavos : null,
-          iva: desglosable ? c.iva_interes_centavos : null, otros: desglosable ? costoOp : null, medio: null, saldo, estado,
-          tipoPago: !aplicado ? 'Acumulado parcial / sin movimientos' : saldo === 0 ? (anticipo ? 'Última cuota anticipada' : 'Última cuota pagada') : anticipo ? 'Cuota anticipada' : 'Cuota completa' });
+      const manuales = new Map<number, NonNullable<Prestamo['cobros_manuales']>>();
+      for (const m of p.cobros_manuales ?? []) {
+        const pagosCuota = manuales.get(m.cuota_numero) ?? [];
+        pagosCuota.push(m);
+        manuales.set(m.cuota_numero, pagosCuota);
+      }
+      const pagos = cuotas.flatMap(c => movimientosCuota(c, manuales.get(c.numero_cuota) ?? []).map(m => {
+        const dia = fechaArgentina(m.fecha);
+        // Las rendiciones tienen día de cobro y se registran a medianoche argentina.
+        const orden = dia ? instante(m.fecha === dia ? `${dia}T03:00:00Z` : m.fecha!) : NaN;
+        const desglose = m.desglose?.every(v => v >= 0) && m.desglose.reduce((a, b) => a + b, 0) === m.importe ? m.desglose : null;
+        return { ...m, dia, orden, desglose };
+      }));
+      const capitalPorInstante = new Map<number, number>();
+      for (const m of pagos) {
+        capitalPorInstante.set(m.orden, (capitalPorInstante.get(m.orden) ?? 0) + (m.desglose?.[0] ?? 0));
+      }
+      const conciliado = pagos.every(m => m.desglose && Number.isFinite(m.orden))
+        && pagos.reduce((sum, m) => sum + (m.importe ?? 0), 0) === cuotas.reduce((sum, c) => sum + c.monto_pagado_centavos, 0)
+        && p.total_capital_centavos - pagos.reduce((sum, m) => sum + (m.desglose?.[0] ?? 0), 0) === p.saldo_deudor_actual_centavos;
+      const saldos = new Map<number, number>();
+      if (conciliado) {
+        let saldo = p.total_capital_centavos;
+        for (const orden of [...capitalPorInstante.keys()].sort((a, b) => a - b)) {
+          saldo -= capitalPorInstante.get(orden)!;
+          saldos.set(orden, saldo);
+        }
+      }
+      for (const m of pagos) {
+        const c = m.cuota;
+        const estadoOriginal = String(c.estado);
+        const estado = ['PARCIAL', 'CANCELADA'].includes(estadoOriginal) ? estadoOriginal : estadoCuota(c, hoy);
+        if (f.estadoCuota && estado !== f.estadoCuota) continue;
+        if (!m.dia) {
+          sinFecha++;
+          continue;
+        }
+        if (m.dia < f.desde || m.dia > f.hasta) continue;
+        const anticipo = c.fecha_vencimiento && m.dia < c.fecha_vencimiento;
+        const saldo = saldos.get(m.orden) ?? null;
+        const [capital, interes, iva, otros] = m.desglose ?? [null, null, null, null];
+        filas.push({ ...identidad(p), cobranza: m.dia, orden: m.orden, cuota: c.numero_cuota,
+          importe: m.importe, capital, interes, iva, otros, medio: m.medio, saldo, estado,
+          tipoPago: m.importe === null ? 'Acumulado sin detalle' : m.parcial ? 'Pago parcial'
+            : saldo === 0 ? (anticipo ? 'Última cuota anticipada' : 'Última cuota pagada')
+            : anticipo ? 'Cuota anticipada' : 'Cuota completa' });
       }
     }
-    filas.sort((a, b) => String(a.cobranza).localeCompare(String(b.cobranza)) || String(a.prestamo).localeCompare(String(b.prestamo)) || Number(a.cuota) - Number(b.cuota));
-    resumen = [{ titulo: 'Registros de cuotas cobradas', valor: filas.length }, { titulo: 'Cobrado con importe verificable', valor: suma('importe'), dinero: true }, { titulo: 'Capital aplicado verificable', valor: suma('capital'), dinero: true }];
-    notas.push('Fuente: último pago guardado en cada cuota, no un libro de movimientos. La API actual solo registra cuotas completas; no informa medio de pago, historial de abonos parciales ni cancelaciones totales cobradas. No disponible no equivale a cero.');
-    notas.push('El saldo tras pago se reconstruye con las cuotas pagadas solo si concilia con el capital pendiente actual. Las cuotas con igual fecha y hora comparten el saldo al finalizar ese registro. Cuota anticipada indica pago anterior al vencimiento, no una precancelación contractual.');
-    if (filas.some(r => r.importe === null)) notas.push('Hay acumulados parciales: no se suman como cobranzas individuales. Los totales verificables no incluyen esos registros.');
+    filas.sort((a, b) => Number(a.orden) - Number(b.orden) || Number(a.numeroPrestamo) - Number(b.numeroPrestamo) || Number(a.cuota) - Number(b.cuota));
+    resumen = [{ titulo: 'Cobros con importe verificable', valor: filas.filter(r => r.importe !== null).length }, { titulo: 'Cobrado con importe verificable', valor: suma('importe'), dinero: true }, { titulo: 'Capital aplicado verificable', valor: suma('capital'), dinero: true }];
+    notas.push('Las rendiciones se informan por fecha de cobro y el medio identifica el banco registrado. Los cobros manuales conciliados se identifican con su auditoría. Las cuotas históricas pagadas sin detalle se informan con la fecha guardada en la cuota.');
+    notas.push('El saldo de capital tras el pago se muestra cuando concilia con el capital pendiente actual. Los cobros con igual fecha y hora comparten el saldo al final de ese registro. Cuota anticipada indica un pago anterior al vencimiento.');
+    if (filas.some(r => r.importe === null)) advertencias.push('Hay acumulados sin detalle. Los totales del período incluyen los importes que se pudieron asignar a un cobro.');
+    if (sinFecha) advertencias.push(`Hay ${sinFecha} registros de cobro sin fecha válida que quedaron fuera del período.`);
   }
   return { titulo: TIPOS_REPORTE.find(t => t.id === f.tipo)!.titulo, columnas, filas, resumen, notas: [...advertencias, ...notas], advertencias, anexos };
 }

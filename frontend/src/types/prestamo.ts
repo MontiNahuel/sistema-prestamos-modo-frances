@@ -1,6 +1,23 @@
 export type EstadoPrestamo = 'ACTIVO' | 'FINALIZADO' | 'CANCELADO' | 'MORA';
 export type EstadoCuota = 'PENDIENTE' | 'PAGADA' | 'VENCIDA';
 
+export interface CobroBancario {
+  fecha_cobro: string;
+  banco: string;
+  cobrado_centavos: number;
+  capital_centavos: number;
+  interes_centavos: number;
+  iva_centavos: number;
+  costo_operativo_centavos: number;
+  saldo_cuota_centavos: number;
+}
+
+export interface CobroManual {
+  cuota_numero: number;
+  fecha_registro: string;
+  monto_centavos: number;
+}
+
 export interface CuotaPrestamo {
   id: string;
   numero_cuota: number;
@@ -16,6 +33,7 @@ export interface CuotaPrestamo {
   estado: EstadoCuota;
   fecha_pago: string | null;
   monto_pagado_centavos: number;
+  cobros_bancarios?: CobroBancario[];
 }
 
 export interface PrestamoLineaSnapshot {
@@ -61,6 +79,7 @@ export interface Prestamo {
   fecha_alta: string;
   observaciones: string | null;
   cuotas?: CuotaPrestamo[];
+  cobros_manuales?: CobroManual[];
   linea_snapshot?: PrestamoLineaSnapshot;
 }
 

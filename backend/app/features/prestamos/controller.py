@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.features.auth.controller import obtener_operador_opcional
 from app.features.auth.service import OperadorResuelto
-from app.features.prestamos.schemas import PrestamoCreate, PrestamoResponse
+from app.features.prestamos.schemas import PrestamoCobranzaResponse, PrestamoCreate, PrestamoResponse
 from app.features.prestamos.repository import PrestamoRepository
 from app.features.lineas.repository import LineaPrestamoRepository
 from app.features.motores.repository import MotorCalculoRepository
@@ -14,6 +14,7 @@ from app.features.socios.service import SocioService
 from app.features.auditoria.repository import HistorialCambiosRepository
 from app.features.auditoria.service import HistorialCambiosService
 from app.features.prestamos.service import PrestamoService
+from app.features.respuestas_bancarias.controller import operador as operador_bancario
 
 router = APIRouter(prefix="/prestamos", tags=["Préstamos Otorgados"])
 logger = logging.getLogger("PrestamosController")
@@ -76,6 +77,16 @@ def listar_prestamos(
         limit=limit,
         offset=offset
     )
+
+
+@router.get("/cobranzas", response_model=list[PrestamoCobranzaResponse], dependencies=[Depends(operador_bancario)])
+def listar_cobranzas(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """Retorna la cartera con el detalle de los cobros registrados por cuota."""
+    return PrestamoRepository(db).listar_cobranzas(offset=offset, limit=limit)
 
 
 @router.get("/{prestamo_id}", response_model=PrestamoResponse, summary="Obtener detalle y cuotas de un préstamo")

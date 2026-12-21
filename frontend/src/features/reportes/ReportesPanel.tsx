@@ -238,7 +238,7 @@ export function ReportesPanel({
         necesitaCartera
           ? cargarCartera(control.signal, (cantidad) => {
               if (!control.signal.aborted) setProgreso(cantidad);
-            })
+            }, consulta.tipo === 'cobranzas')
           : Promise.resolve<Prestamo[]>([]),
         necesitaCuotasSociales
           ? cargarCuotasSocialesPeriodo(consulta.desde, consulta.hasta, control.signal)
@@ -399,6 +399,9 @@ export function ReportesPanel({
             onChange={(e) =>
               cambiar({
                 tipo: e.target.value as TipoReporte,
+                ...(e.target.value === 'cobranzas'
+                  ? { buscar: '', numeroPrestamo: '', estadoPrestamo: '' }
+                  : {}),
                 estadoCuota: '',
                 filtroCuota: 'todas',
                 numeroCuota: '',
@@ -587,6 +590,10 @@ export function ReportesPanel({
               <option value="PENDIENTE">Pendiente</option>
               <option value="PAGADA">Pagada</option>
               <option value="VENCIDA">Vencida</option>
+              {filtros.tipo === 'cobranzas' && <>
+                <option value="PARCIAL">Parcial</option>
+                <option value="CANCELADA">Cancelada</option>
+              </>}
             </select>
           </label>
         )}

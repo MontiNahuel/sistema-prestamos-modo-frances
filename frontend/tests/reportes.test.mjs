@@ -83,6 +83,51 @@ test('cobranzas parciales o saldos no conciliados no fabrican imputaciones', () 
   assert.equal(generar('ultimo-pago', [p]).filas[0].importe, null);
 });
 
+test('cobranzas: abonos de meses distintos conservan importe, fecha, banco y saldo en el Excel', async () => {
+  const primerAbono = { fecha_cobro: '2026-09-25', banco: 'BAPRO', cobrado_centavos: 4000,
+    capital_centavos: 3500, interes_centavos: 400, iva_centavos: 100, costo_operativo_centavos: 0, saldo_cuota_centavos: 7210 };
+  const segundoAbono = { fecha_cobro: '2026-10-05', banco: 'NACION', cobrado_centavos: 7210,
+    capital_centavos: 6500, interes_centavos: 600, iva_centavos: 110, costo_operativo_centavos: 0, saldo_cuota_centavos: 0 };
+  const p = prestamo({ persona_nombre: 'Pérez Ana', saldo_deudor_actual_centavos: 10000, cuotas: [
+    cuota(1, { estado: 'PAGADA', monto_pagado_centavos: 11210, fecha_pago: '2026-10-05T03:00:00',
+      cobros_bancarios: [segundoAbono, primerAbono] }),
+    cuota(2),
+  ] });
+  const sep = filtros('cobranzas', { desde: '2026-09-01', hasta: '2026-09-30', buscar: 'ana perez' });
+  const septiembre = construirReporte([p], sep, '2026-10-23');
+  assert.equal(septiembre.resumen[1].valor, 4000);
+  assert.deepEqual(septiembre.filas.map(f => [f.cobranza, f.medio, f.capital, f.saldo, f.tipoPago]),
+    [['2026-09-25', 'BAPRO', 3500, 16500, 'Pago parcial']]);
+  const octubre = generar('cobranzas', [p]);
+  assert.deepEqual(octubre.filas.map(f => [f.importe, f.medio, f.saldo]), [[7210, 'NACION', 10000]]);
+  const libro = await crearLibroReporte(septiembre, sep, '2026-10-23T15:00:00Z');
+  const indiceImporte = septiembre.columnas.findIndex(c => c.key === 'importe') + 1;
+  assert.equal(libro.getWorksheet('Detalle').getCell(2, indiceImporte).value, 40);
+
+  const manual = { ...p, cobros_manuales: [{ cuota_numero: 1, fecha_registro: '2026-10-05T15:00:00', monto_centavos: 7210 }],
+    cuotas: [{ ...p.cuotas[0], fecha_pago: '2026-10-05T15:00:00', cobros_bancarios: [primerAbono] }, p.cuotas[1]] };
+  assert.deepEqual(generar('cobranzas', [manual]).filas.map(f => [f.importe, f.medio, f.capital, f.saldo]),
+    [[7210, 'Manual', 6500, 10000]]);
+  const sinAuditoria = generar('cobranzas', [{ ...manual, cobros_manuales: [] }]);
+  assert.equal(sinAuditoria.filas[0].importe, null);
+  assert.equal(sinAuditoria.resumen[1].valor, 0);
+});
+
+test('API de cobranzas: solicita el detalle y rechaza una respuesta que traiga solo acumulados', async t => {
+  globalThis.localStorage = { getItem: () => null };
+  let incluirDetalle = true;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(String(url), /\/api\/v1\/prestamos\/cobranzas\?limit=500&offset=0$/);
+    return Response.json([incluirDetalle
+      ? prestamo({ cobros_manuales: [], cuotas: [cuota(1, { cobros_bancarios: [] }), cuota(2, { cobros_bancarios: [] })] })
+      : prestamo()]);
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await cargarCartera(signal, () => {}, true)).length, 1);
+  incluirDetalle = false;
+  await assert.rejects(cargarCartera(signal, () => {}, true), /detalle de los cobros/);
+});
+
 test('búsqueda, estados, rangos inválidos y cartera vacía', () => {
   assert.equal(generar('caida', [prestamo()], { buscar: '001234' }).filas.length, 2);
   assert.equal(generar('caida', [prestamo()], { buscar: 'prestamo-1' }).filas.length, 2);

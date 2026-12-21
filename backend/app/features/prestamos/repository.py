@@ -1,6 +1,10 @@
 from typing import List, Optional
+from collections import defaultdict
 from sqlalchemy.orm import Session, joinedload
+from app.features.auditoria.model import AuditoriaPrestamo
 from app.features.prestamos.model import Prestamo, Cuota, PrestamoLineaSnapshot
+from app.features.prestamos.schemas import CobroManualResponse, PrestamoCobranzaResponse
+from app.features.respuestas_bancarias.model import RespuestaBancaria, RespuestaBancariaDetalle
 
 
 class PrestamoRepository:
@@ -46,7 +50,39 @@ class PrestamoRepository:
                 (Prestamo.persona_nombre.ilike(termino)) | (Prestamo.persona_doc.ilike(termino))
             )
 
-        return query.order_by(Prestamo.fecha_alta.desc()).offset(offset).limit(limit).all()
+        return query.order_by(Prestamo.fecha_alta.desc(), Prestamo.id).offset(offset).limit(limit).all()
+
+    def listar_cobranzas(self, offset: int, limit: int) -> list[PrestamoCobranzaResponse]:
+        """Lee cuotas y abonos confirmados sin cargar los archivos de las rendiciones."""
+        prestamos = (
+            self.db.query(Prestamo)
+            .options(
+                joinedload(Prestamo.socio),
+                joinedload(Prestamo.linea_snapshot),
+                joinedload(Prestamo.cuotas)
+                .joinedload(Cuota.respuestas_bancarias.and_(RespuestaBancariaDetalle.cobrado_centavos > 0))
+                .joinedload(RespuestaBancariaDetalle.carga)
+                .load_only(RespuestaBancaria.fecha_cobro),
+            )
+            .order_by(Prestamo.fecha_alta.desc(), Prestamo.id)
+            .offset(offset).limit(limit).all()
+        )
+        if not prestamos:
+            return []
+        manuales = defaultdict(list)
+        for pago in self.db.query(AuditoriaPrestamo).filter(
+            AuditoriaPrestamo.prestamo_id.in_([p.id for p in prestamos]),
+            AuditoriaPrestamo.accion == "PAGAR_CUOTA",
+            AuditoriaPrestamo.cuota_numero.isnot(None),
+            AuditoriaPrestamo.monto_centavos > 0,
+        ):
+            manuales[pago.prestamo_id].append(CobroManualResponse.model_validate(pago))
+        return [
+            PrestamoCobranzaResponse.model_validate(p).model_copy(
+                update={"cobros_manuales": manuales[p.id]}
+            )
+            for p in prestamos
+        ]
 
     def create(
         self,

@@ -1,7 +1,7 @@
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional, List, Any
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, field_validator
 from app.features.socios.schemas import SocioResponse
 from app.domain.calculadoras.romi import CuotaRomiExacta
 from app.domain.enums import TipoCostoOperativo
@@ -114,3 +114,33 @@ class PrestamoResponse(BaseModel):
     socio: Optional[SocioResponse] = None
     cuotas: Optional[List[CuotaResponse]] = None
     linea_snapshot: Optional[PrestamoLineaSnapshotResponse] = None
+
+
+class CobroBancarioResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    fecha_cobro: date = Field(validation_alias=AliasPath("carga", "fecha_cobro"))
+    banco: str
+    cobrado_centavos: int
+    capital_centavos: int
+    interes_centavos: int
+    iva_centavos: int
+    costo_operativo_centavos: int
+    saldo_cuota_centavos: int
+
+
+class CobroManualResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    cuota_numero: int
+    fecha_registro: datetime
+    monto_centavos: int
+
+
+class CuotaCobranzaResponse(CuotaResponse):
+    cobros_bancarios: list[CobroBancarioResponse] = Field(validation_alias="respuestas_bancarias")
+
+
+class PrestamoCobranzaResponse(PrestamoResponse):
+    cuotas: list[CuotaCobranzaResponse]
+    cobros_manuales: list[CobroManualResponse] = Field(default_factory=list)
