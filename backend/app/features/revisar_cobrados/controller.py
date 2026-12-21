@@ -27,6 +27,8 @@ class FiltrosCobrados(BaseModel):
     periodo_haber: Optional[str] = Field(default=None, max_length=6)
     fecha_desde: Optional[date] = None
     fecha_hasta: Optional[date] = None
+    movimiento_desde: Optional[date] = None
+    movimiento_hasta: Optional[date] = None
     tipo_prestamo: Optional[str] = Field(default=None, max_length=200)
     banco_id: Optional[int] = Field(default=None, ge=0)
 
@@ -47,6 +49,11 @@ class FiltrosCobrados(BaseModel):
         """Rechaza rangos invertidos de generación."""
         if self.fecha_desde and self.fecha_hasta and self.fecha_desde > self.fecha_hasta:
             raise ValueError('La fecha desde no puede ser posterior a la fecha hasta.')
+        if self.movimiento_desde or self.movimiento_hasta:
+            if self.modo != 'aplicados' or not self.movimiento_desde or not self.movimiento_hasta:
+                raise ValueError('Ingresá ambas fechas de movimiento para consultar aplicados.')
+            if self.movimiento_desde > self.movimiento_hasta:
+                raise ValueError('La fecha de movimiento desde no puede ser posterior a hasta.')
         return self
 
 
@@ -88,6 +95,8 @@ def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtene
         'periodo_haber': req.periodo_haber,
         'fecha_desde': datetime.combine(req.fecha_desde, datetime.min.time()) if req.fecha_desde else None,
         'fecha_hasta': datetime.combine(req.fecha_hasta, datetime.min.time()) if req.fecha_hasta else None,
+        'movimiento_desde': datetime.combine(req.movimiento_desde, datetime.min.time()) if req.movimiento_desde else None,
+        'movimiento_hasta': datetime.combine(req.movimiento_hasta, datetime.min.time()) if req.movimiento_hasta else None,
         'tipo_prestamo': req.tipo_prestamo or None,
         'banco_id': req.banco_id,
         'lista': None,

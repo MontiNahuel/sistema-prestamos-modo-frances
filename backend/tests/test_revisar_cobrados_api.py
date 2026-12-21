@@ -58,6 +58,39 @@ def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Deci
     )
 
 
+def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monkeypatch):
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        assert params['fecha_desde'] is None and params['fecha_hasta'] is None
+        assert params['movimiento_desde'] == datetime(2026, 11, 4)
+        assert params['movimiento_hasta'] == datetime(2026, 11, 4)
+        assert 'a.fechamovimiento >= p.movimiento_desde' in sql
+        lotes = iter([[fila(Decimal('100.27'))], []])
+        yield SimpleNamespace(fetchmany=lambda size: next(lotes))
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    filtros = {'movimiento_desde': '2026-11-04', 'movimiento_hasta': '2026-11-04'}
+    assert http.post(URL, json=filtros).status_code == 422
+    r = http.post(URL, json={**filtros, 'modo': 'aplicados'})
+    assert r.status_code == 202
+    ruta = f"{URL}/consultas/{r.json()['id']}"
+    resultado = esperar(http, ruta + '?incluir_listas=true').json()
+    assert resultado['registros_aplicados'] == 1
+    assert resultado['aplicado'] == 7527
+    assert resultado['pendientes'] == []
+
+    excel = ruta + '/excel'
+    assert http.post(excel).status_code == 202
+    assert esperar(http, excel).json()['estado'] == 'lista'
+    descarga = http.get(excel, params={'descargar': True})
+    with ZipFile(BytesIO(descarga.content)) as libro:
+        assert any(
+            b'Movimiento desde' in libro.read(nombre) and b'2026-11-04' in libro.read(nombre)
+            for nombre in libro.namelist() if nombre.startswith('xl/worksheets/sheet')
+        )
+
+
 def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     @contextmanager
     def ejecutar(sql, params, *, lote, timeout_ms):

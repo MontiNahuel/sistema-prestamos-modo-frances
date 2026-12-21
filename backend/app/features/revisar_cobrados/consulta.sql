@@ -2,6 +2,8 @@ WITH parametros AS (
     SELECT CAST(:periodo_haber AS VARCHAR2(6)) AS periodo_haber,
            TRUNC(CAST(:fecha_desde AS DATE)) AS fecha_desde,
            TRUNC(CAST(:fecha_hasta AS DATE)) + 1 AS fecha_fin,
+           TRUNC(CAST(:movimiento_desde AS DATE)) AS movimiento_desde,
+           TRUNC(CAST(:movimiento_hasta AS DATE)) + 1 AS movimiento_fin,
            CAST(:tipo_prestamo AS VARCHAR2(200)) AS tipo_prestamo,
            CAST(:banco_id AS NUMBER) AS banco_id,
            CAST(:lista AS VARCHAR2(400)) AS lista
@@ -20,6 +22,7 @@ WITH parametros AS (
     WHERE (p.fecha_desde IS NULL OR v.fechageneracion >= p.fecha_desde)
       AND (p.banco_id IS NULL OR p.banco_id = 0)
       AND (p.fecha_fin IS NULL OR v.fechageneracion < p.fecha_fin)
+      AND (p.movimiento_fin IS NULL OR v.fechageneracion < p.movimiento_fin)
       AND (p.periodo_haber IS NULL OR v.periodohaber = p.periodo_haber)
       AND (p.tipo_prestamo IS NULL OR v.tipo_prestamo = p.tipo_prestamo)
       AND (UPPER(TRIM(v.estado_presentacion)) IN ('COBRADO', 'BAPRO', 'OK')
@@ -61,6 +64,7 @@ WITH parametros AS (
     WHERE (p.fecha_desde IS NULL OR e.fechageneracion >= p.fecha_desde)
       AND (p.banco_id IS NULL OR e.idcanalcobrosalida = p.banco_id)
       AND (p.fecha_fin IS NULL OR e.fechageneracion < p.fecha_fin)
+      AND (p.movimiento_fin IS NULL OR e.fechageneracion < p.movimiento_fin)
       AND (p.periodo_haber IS NULL OR e.periodohaber = p.periodo_haber)
       AND (p.tipo_prestamo IS NULL OR tp.descripcion = p.tipo_prestamo)
       AND (p.lista IS NULL OR 'MP / ' || NVL(c.descripcion, 'MP') || ' - ' || TO_CHAR(e.idpresentacionmensualenv) = p.lista)
@@ -231,5 +235,8 @@ LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_
     AND a.movimientos = 1 AND a.respuestas = 1
 LEFT JOIN reversiones_por_pago rv ON rv.id_pago = a.idprestamoctacte
 CROSS JOIN parametros p
-WHERE p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista
-ORDER BY r.banco, r.id_lista, r.fechageneracion, r.id_cobro, r.id_registro
+WHERE (p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista)
+  AND (p.movimiento_desde IS NULL OR a.fechamovimiento >= p.movimiento_desde)
+  AND (p.movimiento_fin IS NULL OR a.fechamovimiento < p.movimiento_fin)
+ORDER BY CASE WHEN p.movimiento_desde IS NOT NULL THEN a.fechamovimiento END DESC,
+         r.banco, r.id_lista, r.fechageneracion, r.id_cobro, r.id_registro

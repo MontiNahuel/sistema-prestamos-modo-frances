@@ -97,9 +97,11 @@ function Paginacion({ pagina, paginas, ocupado, cambiar, detalle }: {
   );
 }
 
-export function RevisarCobradosPanel() {
+export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?: { desde: string; hasta: string } }) {
+  const porMovimiento = Boolean(periodoMovimiento);
   const [filtros, setFiltros] = useState({
-    periodo_haber: '', fecha_desde: '', fecha_hasta: '', tipo_prestamo: '', banco: '', solo_reversiones: false,
+    periodo_haber: '', fecha_desde: periodoMovimiento?.desde ?? '', fecha_hasta: periodoMovimiento?.hasta ?? '',
+    tipo_prestamo: '', banco: '', solo_reversiones: false,
     incluir_cuota_social: true,
   });
   const [tipos, setTipos] = useState<string[]>([]);
@@ -109,7 +111,7 @@ export function RevisarCobradosPanel() {
   const [errorBancos, setErrorBancos] = useState('');
   const [intentoTipos, setIntentoTipos] = useState(0);
   const [resultado, setResultado] = useState<DatosCobrados | null>(null);
-  const [modo, setModo] = useState<ModoConsulta>('cobrados');
+  const [modo, setModo] = useState<ModoConsulta>(porMovimiento ? 'aplicados' : 'cobrados');
   const [consultaId, setConsultaId] = useState('');
   const [listas, setListas] = useState<ResumenLista[]>([]);
   const [pendientes, setPendientes] = useState<ListaPendiente[]>([]);
@@ -206,8 +208,9 @@ export function RevisarCobradosPanel() {
           solo_reversiones: filtrosConsulta.solo_reversiones,
           incluir_cuota_social: filtrosConsulta.incluir_cuota_social,
           periodo_haber: filtrosConsulta.periodo_haber || null,
-          fecha_desde: filtrosConsulta.fecha_desde || null,
-          fecha_hasta: filtrosConsulta.fecha_hasta || null,
+          ...(porMovimiento
+            ? { movimiento_desde: filtrosConsulta.fecha_desde, movimiento_hasta: filtrosConsulta.fecha_hasta }
+            : { fecha_desde: filtrosConsulta.fecha_desde || null, fecha_hasta: filtrosConsulta.fecha_hasta || null }),
           tipo_prestamo: filtrosConsulta.tipo_prestamo || null,
           banco_id: filtrosConsulta.banco === '' ? null : Number(filtrosConsulta.banco),
         }),
@@ -284,21 +287,23 @@ export function RevisarCobradosPanel() {
   }
 
   return <>
-    <h3>Revisar cobrados · base histórica Oracle</h3>
-    <p className="reportes-ayuda">Todos los filtros son opcionales. Dejá vacías las fechas de generación para incluir todas las listas del período haber, aunque se hayan generado en otro mes.</p>
+    <h3>{porMovimiento ? 'Cobranzas aplicadas · Oracle' : 'Revisar cobrados · base histórica Oracle'}</h3>
+    <p className="reportes-ayuda">{porMovimiento
+      ? 'El rango usa la fecha del asiento en cuenta corriente. Se incluyen las imputaciones bancarias verificadas en Oracle.'
+      : 'Todos los filtros son opcionales. Dejá vacías las fechas de generación para incluir todas las listas del período haber, aunque se hayan generado en otro mes.'}</p>
     <form className="reportes-filtros" onSubmit={e => {
       e.preventDefault();
       const boton = (e.nativeEvent as SubmitEvent).submitter;
-      void consultar(boton instanceof HTMLButtonElement && boton.value === 'aplicados' ? 'aplicados' : 'cobrados');
+      void consultar(porMovimiento || (boton instanceof HTMLButtonElement && boton.value === 'aplicados') ? 'aplicados' : 'cobrados');
     }}>
       <label>Período haber (AAAAMM)
         <input disabled={filtrosBloqueados} inputMode="numeric" pattern="[0-9]{4}(0[1-9]|1[0-2])" maxLength={6} placeholder="Ej. 202611" value={filtros.periodo_haber} onChange={e => cambiar({ periodo_haber: e.target.value })} />
       </label>
-      <label>Desde (generación)
-        <input disabled={filtrosBloqueados} type="date" max={filtros.fecha_hasta || undefined} value={filtros.fecha_desde} onChange={e => cambiar({ fecha_desde: e.target.value })} />
+      <label>{porMovimiento ? 'Movimiento desde' : 'Desde (generación)'}
+        <input disabled={filtrosBloqueados} required={porMovimiento} type="date" max={filtros.fecha_hasta || undefined} value={filtros.fecha_desde} onChange={e => cambiar({ fecha_desde: e.target.value })} />
       </label>
-      <label>Hasta (generación, inclusive)
-        <input disabled={filtrosBloqueados} type="date" min={filtros.fecha_desde || undefined} value={filtros.fecha_hasta} onChange={e => cambiar({ fecha_hasta: e.target.value })} />
+      <label>{porMovimiento ? 'Movimiento hasta (inclusive)' : 'Hasta (generación, inclusive)'}
+        <input disabled={filtrosBloqueados} required={porMovimiento} type="date" min={filtros.fecha_desde || undefined} value={filtros.fecha_hasta} onChange={e => cambiar({ fecha_hasta: e.target.value })} />
       </label>
       <label>Banco / canal
         <select disabled={filtrosBloqueados} value={filtros.banco} onChange={e => cambiar({ banco: e.target.value })}>
@@ -314,7 +319,7 @@ export function RevisarCobradosPanel() {
         </select>
       </label>
       <div className="flex flex-wrap gap-2">
-        <button className="reportes-primario" type="submit" value="cobrados" disabled={ocupado}>Consultar cobrados</button>
+        {!porMovimiento && <button className="reportes-primario" type="submit" value="cobrados" disabled={ocupado}>Consultar cobrados</button>}
         <button className="reportes-primario" type="submit" value="aplicados" disabled={ocupado}>Consultar aplicados</button>
       </div>
       <div className="basis-full grid grid-cols-1 gap-x-6 md:grid-cols-[max-content_max-content]">
@@ -328,7 +333,7 @@ export function RevisarCobradosPanel() {
         </label>
       </div>
     </form>
-    {haberDelRango && <p className="reportes-ayuda">
+    {!porMovimiento && haberDelRango && <p className="reportes-ayuda">
       El rango actual filtra por fecha de generación.{' '}
       <button type="button" className="underline text-blue-700" disabled={filtrosBloqueados} onClick={() => {
         const porHaber = { ...filtros, periodo_haber: haberDelRango, fecha_desde: '', fecha_hasta: '' };

@@ -233,9 +233,13 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                 );
             ''')
             banco_id = parametros.get('banco_id')
-            if banco_id != 0 and (banco_id is not None or consulta.modo == 'aplicados'):
+            if not parametros.get('movimiento_desde') and banco_id != 0 and (
+                banco_id is not None or consulta.modo == 'aplicados'
+            ):
                 _verificar_vigencia(consulta)
-                filtros_pendientes = {k: v for k, v in parametros.items() if k != 'lista'}
+                filtros_pendientes = {
+                    k: v for k, v in parametros.items() if k not in ('lista', 'movimiento_desde', 'movimiento_hasta')
+                }
                 filtros_pendientes['incluir_con_respuesta'] = int(consulta.modo == 'aplicados')
                 with oracle_client.cursor_consulta(
                     SQL_PENDIENTES, filtros_pendientes,
@@ -410,6 +414,10 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ('Período haber', consulta.filtros.get('periodo_haber') or 'Todos'),
                 ('Generación desde', consulta.filtros.get('fecha_desde') or 'Sin límite'),
                 ('Generación hasta (inclusive)', consulta.filtros.get('fecha_hasta') or 'Sin límite'),
+                *([
+                    ('Movimiento desde', consulta.filtros['movimiento_desde']),
+                    ('Movimiento hasta', consulta.filtros['movimiento_hasta']),
+                ] if consulta.filtros.get('movimiento_desde') else []),
                 ('Tipo de préstamo', consulta.filtros.get('tipo_prestamo') or 'Todos'),
                 ('Banco / canal', banco),
                 ('Lista', lista or 'Todas'),

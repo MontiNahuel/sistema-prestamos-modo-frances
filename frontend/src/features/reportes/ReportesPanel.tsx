@@ -360,15 +360,20 @@ export function ReportesPanel({
   const conceptoCaida = filtros.conceptoCaida ?? 'PRESTAMO';
   const esSoloCuotaSocialCaida = filtros.tipo === 'caida' && conceptoCaida === 'CUOTA_SOCIAL';
   const paginas = Math.max(1, Math.ceil((reporte?.filas.length ?? 0) / 50));
-  if (filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'proyeccion-cuota-social') return (
+  if (filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'cobranzas-oracle' || filtros.tipo === 'proyeccion-cuota-social') return (
     <section className="reportes" aria-labelledby="reportes-titulo">
       <h2 id="reportes-titulo">Reportes de seguimiento y control</h2>
       <label className="reportes-selector">Tipo de reporte
         <select aria-label="Tipo de reporte" value={filtros.tipo} onChange={e => cambiar({ tipo: e.target.value as TipoReporte })}>
-          {TIPOS_REPORTE.map((t, i) => <option key={t.id} value={t.id}>{`0${i + 1} · ${t.titulo}`}</option>)}
+          {TIPOS_REPORTE.map((t, i) => <option key={t.id} value={t.id}>{`${String(i + 1).padStart(2, '0')} · ${t.titulo}`}</option>)}
         </select>
       </label>
-      {filtros.tipo === 'revisar-cobrados' ? <RevisarCobradosPanel /> : <ProyeccionCuotaSocialPanel />}
+      {filtros.tipo === 'proyeccion-cuota-social' ? <ProyeccionCuotaSocialPanel /> : (
+        <RevisarCobradosPanel
+          key={filtros.tipo}
+          periodoMovimiento={filtros.tipo === 'cobranzas-oracle' ? { desde: filtros.desde, hasta: filtros.hasta } : undefined}
+        />
+      )}
     </section>
   );
   return (
@@ -411,7 +416,7 @@ export function ReportesPanel({
           >
             {TIPOS_REPORTE.map((tipo, i) => (
               <option key={tipo.id} value={tipo.id}>
-                {`0${i + 1} · ${tipo.titulo}`}
+                {`${String(i + 1).padStart(2, '0')} · ${tipo.titulo}`}
               </option>
             ))}
           </select>
@@ -657,6 +662,14 @@ export function ReportesPanel({
           {cargando ? 'Consultando…' : esPersonasInactivas && resultado ? 'Actualizar listado' : 'Consultar reporte'}
         </button>
       </form>
+      {filtros.tipo === 'cobranzas' && (
+        <p className="reportes-ayuda">
+          Estás consultando el Sistema Francés.{' '}
+          <button type="button" className="underline text-blue-700" onClick={() => cambiar({ tipo: 'cobranzas-oracle' })}>
+            Consultar aplicados en Oracle con estas fechas
+          </button>
+        </p>
+      )}
       {filtros.tipo === 'padron' && <PadronGestion onActualizado={() => void consultar(filtros)} />}
       {esPersonasInactivas && (
         <p className="reportes-ayuda">
