@@ -18,6 +18,7 @@ router = APIRouter(
 )
 logger = logging.getLogger(__name__)
 SQL = Path(__file__).with_name('consulta.sql').read_text(encoding='utf-8')
+SQL_APLICADOS = Path(__file__).with_name('aplicados.sql').read_text(encoding='utf-8')
 
 
 class FiltrosCobrados(BaseModel):
@@ -75,15 +76,23 @@ def ejecutar(sql, params=None):
 
 
 @router.get('/tipos')
-def tipos():
-    """Carga el catálogo de tipos desde la misma vista histórica."""
-    _, filas = ejecutar('SELECT DISTINCT tipo_prestamo FROM prestaprod.MV_PRESTAMOS_MORA_COMPLETA WHERE tipo_prestamo IS NOT NULL ORDER BY tipo_prestamo')
+def tipos(contable: bool = False):
+    """Carga el catálogo correspondiente al origen del reporte."""
+    sql = (
+        'SELECT DISTINCT descripcion FROM prestaprod.tipoprestamo WHERE descripcion IS NOT NULL ORDER BY descripcion'
+        if contable else
+        'SELECT DISTINCT tipo_prestamo FROM prestaprod.MV_PRESTAMOS_MORA_COMPLETA WHERE tipo_prestamo IS NOT NULL ORDER BY tipo_prestamo'
+    )
+    _, filas = ejecutar(sql)
     return [fila[0] for fila in filas]
 
 
 @router.get('/bancos')
-def bancos():
-    """Usa el identificador de canal de salida de las presentaciones MP."""
+def bancos(contable: bool = False):
+    """Distingue el canal del cobro contable del canal de presentación MP."""
+    if contable:
+        _, filas = ejecutar('SELECT idcanal, descripcion FROM prestaprod.canal WHERE descripcion IS NOT NULL ORDER BY descripcion')
+        return [{'id': id_canal, 'nombre': nombre} for id_canal, nombre in filas]
     _, filas = ejecutar('SELECT idcanalcobro, descripcion FROM prestaprod.mp_canalcobro WHERE descripcion IS NOT NULL ORDER BY descripcion')
     return [{'id': 0, 'nombre': 'BNA'}] + [{'id': id_canal, 'nombre': nombre} for id_canal, nombre in filas]
 
@@ -91,16 +100,27 @@ def bancos():
 @router.post('', status_code=202)
 def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtener_perfil_verificado)):
     """Prepara el resultado completo sin bloquear la petición web."""
-    consulta = historico.iniciar(perfil.id, SQL, req.model_dump(mode='json'), {
+    parametros = {
         'periodo_haber': req.periodo_haber,
-        'fecha_desde': datetime.combine(req.fecha_desde, datetime.min.time()) if req.fecha_desde else None,
-        'fecha_hasta': datetime.combine(req.fecha_hasta, datetime.min.time()) if req.fecha_hasta else None,
-        'movimiento_desde': datetime.combine(req.movimiento_desde, datetime.min.time()) if req.movimiento_desde else None,
-        'movimiento_hasta': datetime.combine(req.movimiento_hasta, datetime.min.time()) if req.movimiento_hasta else None,
         'tipo_prestamo': req.tipo_prestamo or None,
         'banco_id': req.banco_id,
-        'lista': None,
-    })
+    }
+    filtros = req.model_dump(mode='json')
+    if req.movimiento_desde and req.movimiento_hasta:
+        parametros.update(
+            movimiento_desde=datetime.combine(req.movimiento_desde, datetime.min.time()),
+            movimiento_hasta=datetime.combine(req.movimiento_hasta, datetime.min.time()),
+        )
+        filtros.update(incluir_cuota_social=True, solo_reversiones=False)
+        sql = SQL_APLICADOS
+    else:
+        parametros.update(
+            fecha_desde=datetime.combine(req.fecha_desde, datetime.min.time()) if req.fecha_desde else None,
+            fecha_hasta=datetime.combine(req.fecha_hasta, datetime.min.time()) if req.fecha_hasta else None,
+            lista=None,
+        )
+        sql = SQL
+    consulta = historico.iniciar(perfil.id, sql, filtros, parametros)
     return {'id': consulta.id}
 
 

@@ -41,7 +41,7 @@ export const TIPOS_REPORTE: { id: TipoReporte; titulo: string; descripcion: stri
   { id: 'caida', titulo: 'Caída de cuotas', descripcion: 'Vencimientos y cuotas a cobrar en el período.' },
   { id: 'ultimo-pago', titulo: 'Fecha del último pago', descripcion: 'Última cobranza de cada préstamo y pendientes actuales.' },
   { id: 'otorgados', titulo: 'Préstamos otorgados', descripcion: 'Historial, saldos, legajos y gestión de cuotas.' },
-  { id: 'cobranzas-oracle', titulo: 'Cobranzas aplicadas · Oracle', descripcion: 'Imputaciones verificadas en la cuenta corriente histórica.' },
+  { id: 'cobranzas-oracle', titulo: 'Cobranzas aplicadas · Oracle', descripcion: 'Pagos y reaplicaciones vigentes en la cuenta corriente histórica de Oracle.' },
   { id: 'cobranzas', titulo: 'Cobranzas aplicadas · Sistema Francés', descripcion: 'Pagos registrados localmente y su imputación a las cuotas.' },
   { id: 'revisar-cobrados', titulo: 'Revisar cobrados · Oracle histórico', descripcion: 'Cobros confirmados por período, fechas, tipo de préstamo y lista, con agregaciones.' },
   { id: 'condiciones', titulo: 'Condiciones del préstamo', descripcion: 'Capital, tasas, cuotas, intereses, IVA y costo financiero.' },

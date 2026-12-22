@@ -1,6 +1,12 @@
 import type { Reporte } from './reportes';
 
 export interface Cobrado {
+  tipo_cobro?: string | null;
+  capital_centavos?: number | null;
+  interes_centavos?: number | null;
+  iva_centavos?: number | null;
+  ajuste_centavos?: number | null;
+  recargo_centavos?: number | null;
   fuente_cobro: string;
   banco: string;
   lista_cobro: string;

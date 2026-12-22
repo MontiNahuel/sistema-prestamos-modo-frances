@@ -56,6 +56,10 @@ class Consulta:
         return self.filtros.get('incluir_cuota_social', True)
 
     @property
+    def contable(self) -> bool:
+        return self.filtros.get('movimiento_desde') is not None
+
+    @property
     def db(self) -> Path:
         return Path(_directorio.name) / f'{self.id}.sqlite'
 
@@ -122,23 +126,25 @@ def _convertir(fila, incluye_cuota_social):
     (origen, banco, lista, id_lista, importe, id_cobro, id_registro, prestamo, cuota,
      periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento,
      id_movimiento, importe_movimiento, estado_lote, reversiones_mes, primera_reversion, ultima_reversion,
-     importe_revertido, reversiones_sin_atribuir, idprestador, cuota_social) = fila
+     importe_revertido, reversiones_sin_atribuir, idprestador, cuota_social, *contable) = fila
     if importe is None:
         raise ValueError('Oracle devolvió un cobro sin importe')
     cobrado = _centavos(importe)
     cuota_social_centavos = _centavos(cuota_social) if cuota_social is not None else None
     if not incluye_cuota_social and cuota_social_centavos is not None:
         cobrado -= cuota_social_centavos
+    tipo_cobro, capital, interes, iva, ajuste, recargo = contable or [None] * 6
     return (
         origen, banco, lista, id_lista, cobrado, id_cobro, id_registro, prestamo, cuota,
-        periodo, generacion.isoformat(), tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
+        periodo, generacion.isoformat() if generacion else None, tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
         plan, _centavos(importe_aplicado) if importe_aplicado is not None else None,
         dni, movimiento.isoformat() if movimiento else None, id_movimiento,
         _centavos(importe_movimiento) if importe_movimiento is not None else None, estado_lote,
         reversiones_mes, primera_reversion.isoformat() if primera_reversion else None,
         ultima_reversion.isoformat() if ultima_reversion else None,
         _centavos(importe_revertido) if importe_revertido is not None else None, reversiones_sin_atribuir,
-        idprestador, cuota_social_centavos,
+        idprestador, cuota_social_centavos, tipo_cobro,
+        *(_centavos(x) if x is not None else None for x in (capital, interes, iva, ajuste, recargo)),
     )
 
 
@@ -168,7 +174,9 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     importe_movimiento_centavos INTEGER, estado_lote INTEGER,
                     reversiones_mes INTEGER, primera_reversion_mes TEXT, ultima_reversion_mes TEXT,
                     importe_revertido_mes_centavos INTEGER, reversiones_sin_atribuir INTEGER,
-                    idprestador INTEGER, cuota_social_centavos INTEGER
+                    idprestador INTEGER, cuota_social_centavos INTEGER, tipo_cobro TEXT,
+                    capital_centavos INTEGER, interes_centavos INTEGER, iva_centavos INTEGER,
+                    ajuste_centavos INTEGER, recargo_centavos INTEGER
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -177,7 +185,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 29) + ')',
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 35) + ')',
                         (_convertir(fila, consulta.incluye_cuota_social) for fila in lote),
                     )
             _verificar_vigencia(consulta)
@@ -235,13 +243,11 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                 );
             ''')
             banco_id = parametros.get('banco_id')
-            if not parametros.get('movimiento_desde') and banco_id != 0 and (
+            if not consulta.contable and banco_id != 0 and (
                 banco_id is not None or consulta.modo == 'aplicados'
             ):
                 _verificar_vigencia(consulta)
-                filtros_pendientes = {
-                    k: v for k, v in parametros.items() if k not in ('lista', 'movimiento_desde', 'movimiento_hasta')
-                }
+                filtros_pendientes = {k: v for k, v in parametros.items() if k != 'lista'}
                 filtros_pendientes['incluir_con_respuesta'] = int(consulta.modo == 'aplicados')
                 with oracle_client.cursor_consulta(
                     SQL_PENDIENTES, filtros_pendientes,
@@ -398,6 +404,15 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('reversiones_sin_atribuir', 'Impagos sin atribuir al asiento'),
         ('cuota_social_centavos', 'Cuota social verificada'),
     )
+    if consulta.contable:
+        columnas = (
+            ('fecha_movimiento', 'Fecha contable'), ('dni', 'DNI'), ('idprestador', 'Prestador'),
+            ('idprestamo', 'Préstamo'), ('idcuota', 'Cuota'), ('tipo_cobro', 'Tipo de cobro'),
+            ('fuente_cobro', 'Movimiento'), ('banco', 'Canal'), ('id_cobro', 'ID lote de cobro'),
+            ('importe_aplicado_centavos', 'Importe aplicado'), ('capital_centavos', 'Capital'),
+            ('interes_centavos', 'Interés'), ('iva_centavos', 'IVA'), ('ajuste_centavos', 'Ajuste'),
+            ('recargo_centavos', 'Recargo adm.'), ('id_movimiento', 'ID asiento'),
+        )
     try:
         with closing(sqlite3.connect(consulta.db)) as db, xlsxwriter.Workbook(str(consulta.excel), {
             'constant_memory': True, 'strings_to_formulas': False, 'strings_to_urls': False,
@@ -411,7 +426,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
             banco = 'Todos'
             if banco_id is not None:
                 dato_banco = db.execute('SELECT banco FROM detalle LIMIT 1').fetchone()
-                banco = dato_banco[0] if dato_banco else ('BNA' if banco_id == 0 else f'Canal MP {banco_id}')
+                banco = dato_banco[0] if dato_banco else (f'Canal {banco_id}' if consulta.contable else ('BNA' if banco_id == 0 else f'Canal MP {banco_id}'))
             condiciones = libro.add_worksheet('Condiciones')
             condiciones.set_column(0, 0, 22)
             condiciones.set_column(1, 1, 45)
@@ -440,36 +455,61 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ('Aplicado neto verificable', 'Importe aplicado menos reversiones atribuibles del mismo mes. Los impagos sin atribuir quedan señalados para revisión.'),
                 ('Imputación', 'Si falta una respuesta vinculada o un asiento verificable, la imputación queda sin confirmar.'),
             ]
+            if consulta.contable:
+                condiciones_rows = [
+                    ('Fuente', 'Cuenta corriente de préstamos de Oracle'),
+                    ('Movimiento desde', consulta.filtros['movimiento_desde']),
+                    ('Movimiento hasta (inclusive)', consulta.filtros['movimiento_hasta']),
+                    ('Período haber', consulta.filtros.get('periodo_haber') or 'Todos'),
+                    ('Tipo de préstamo', consulta.filtros.get('tipo_prestamo') or 'Todos'),
+                    ('Canal', banco),
+                    ('Lote de cobro', lista or 'Todos'),
+                    ('Importe aplicado', 'Pagos y reaplicaciones positivos vigentes. Incluye cobros manuales.'),
+                    ('Consulta', consulta.generado),
+                ]
             for i, fila in enumerate(condiciones_rows, 1):
                 condiciones.write_row(i, 0, fila)
 
-            resumen = libro.add_worksheet('Estado por lista')
-            resumen.set_column(0, 0, 34)
-            resumen.set_column(1, 14, 25)
-            resumen.set_column(2, 2, len(titulo_cobrado) + 2)
-            resumen.set_column(7, 7, 42)
-            resumen.freeze_panes(1, 0)
-            resumen.write_row(0, 0, ['Lista', 'Registros cobrados', titulo_cobrado, 'Registros aplicados',
-                                      'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación',
-                                      'Movimientos revertidos', 'Revertido verificable del mes', 'Aplicado neto verificable',
-                                      'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada',
-                                      'Cuota social verificada', 'Registros sin desglose de cuota social'], cabecera)
-            grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
-            for i, grupo in enumerate(grupos, 1):
-                resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
-                resumen.write_number(i, 2, grupo['cobrado'] / 100, dinero)
-                resumen.write_row(i, 3, [grupo['registros_aplicados'], grupo['movimientos']])
-                if grupo['aplicado'] is not None:
-                    resumen.write_number(i, 5, grupo['aplicado'] / 100, dinero)
-                resumen.write_row(i, 6, [grupo['registros_sin_importe_individual'], grupo['estado_imputacion']])
-                resumen.write_number(i, 8, grupo['movimientos_revertidos'])
-                if grupo['aplicado_neto'] is not None:
-                    resumen.write_number(i, 9, grupo['revertido'] / 100, dinero)
-                    resumen.write_number(i, 10, grupo['aplicado_neto'] / 100, dinero)
-                resumen.write_number(i, 11, grupo['movimientos_reversion_sin_atribuir'])
-                resumen.write_number(i, 12, grupo['cuotas_revertidas'])
-                resumen.write_number(i, 13, grupo['cuota_social'] / 100, dinero)
-                resumen.write_number(i, 14, grupo['registros_sin_desglose_cs'])
+            if consulta.contable:
+                resumen = libro.add_worksheet('Resumen')
+                resumen.set_column(0, 0, 34)
+                resumen.set_column(1, 1, 22)
+                cantidad, total = db.execute(
+                    f'SELECT COUNT(*), COALESCE(SUM(importe_aplicado_centavos), 0) FROM detalle{where}',
+                    params,
+                ).fetchone()
+                resumen.write_row(0, 0, ['Concepto', 'Valor'], cabecera)
+                resumen.write_row(1, 0, ['Movimientos aplicados', cantidad])
+                resumen.write(2, 0, 'Total aplicado')
+                resumen.write_number(2, 1, total / 100, dinero)
+            else:
+                resumen = libro.add_worksheet('Estado por lista')
+                resumen.set_column(0, 0, 34)
+                resumen.set_column(1, 14, 25)
+                resumen.set_column(2, 2, len(titulo_cobrado) + 2)
+                resumen.set_column(7, 7, 42)
+                resumen.freeze_panes(1, 0)
+                resumen.write_row(0, 0, ['Lista', 'Registros cobrados', titulo_cobrado, 'Registros aplicados',
+                                          'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación',
+                                          'Movimientos revertidos', 'Revertido verificable del mes', 'Aplicado neto verificable',
+                                          'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada',
+                                          'Cuota social verificada', 'Registros sin desglose de cuota social'], cabecera)
+                grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
+                for i, grupo in enumerate(grupos, 1):
+                    resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
+                    resumen.write_number(i, 2, grupo['cobrado'] / 100, dinero)
+                    resumen.write_row(i, 3, [grupo['registros_aplicados'], grupo['movimientos']])
+                    if grupo['aplicado'] is not None:
+                        resumen.write_number(i, 5, grupo['aplicado'] / 100, dinero)
+                    resumen.write_row(i, 6, [grupo['registros_sin_importe_individual'], grupo['estado_imputacion']])
+                    resumen.write_number(i, 8, grupo['movimientos_revertidos'])
+                    if grupo['aplicado_neto'] is not None:
+                        resumen.write_number(i, 9, grupo['revertido'] / 100, dinero)
+                        resumen.write_number(i, 10, grupo['aplicado_neto'] / 100, dinero)
+                    resumen.write_number(i, 11, grupo['movimientos_reversion_sin_atribuir'])
+                    resumen.write_number(i, 12, grupo['cuotas_revertidas'])
+                    resumen.write_number(i, 13, grupo['cuota_social'] / 100, dinero)
+                    resumen.write_number(i, 14, grupo['registros_sin_desglose_cs'])
 
             hoja = None
             for i, valores in enumerate(db.execute(f'SELECT * FROM detalle{where} ORDER BY rowid', params)):
@@ -488,8 +528,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     valor = valores[campo]
                     if valor is None:
                         continue
-                    if campo in ('importe_cobrado_centavos', 'importe_aplicado_centavos', 'importe_revertido_mes_centavos',
-                                 'cuota_social_centavos'):
+                    if campo.endswith('_centavos'):
                         hoja.write_number(fila + 1, columna, valor / 100, dinero)
                     elif campo in ('fecha_aplicacion', 'fecha_movimiento', 'fechageneracion',
                                    'primera_reversion_mes', 'ultima_reversion_mes'):

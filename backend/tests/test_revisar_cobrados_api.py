@@ -61,11 +61,14 @@ def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Deci
 def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monkeypatch):
     @contextmanager
     def ejecutar(sql, params, *, lote, timeout_ms):
-        assert params['fecha_desde'] is None and params['fecha_hasta'] is None
+        assert 'fecha_desde' not in params and 'fecha_hasta' not in params
         assert params['movimiento_desde'] == datetime(2026, 11, 4)
         assert params['movimiento_hasta'] == datetime(2026, 11, 4)
-        assert 'a.fechamovimiento >= p.movimiento_desde' in sql
-        lotes = iter([[fila(Decimal('100.27'))], []])
+        assert 'm.idtipomovimiento IN (2, 5)' in sql
+        assert 'm.fechamovimiento >= :movimiento_desde' in sql
+        cobro = fila(Decimal('75.27'))
+        contable = (*cobro[:11], None, *cobro[12:], 'COBRO MANUAL', Decimal('54.28'), Decimal('16.00'), Decimal('4.99'), None, None)
+        lotes = iter([[contable], []])
         yield SimpleNamespace(fetchmany=lambda size: next(lotes))
 
     monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
@@ -79,6 +82,9 @@ def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monke
     assert resultado['registros_aplicados'] == 1
     assert resultado['aplicado'] == 7527
     assert resultado['pendientes'] == []
+    assert resultado['filas'][0]['tipo_cobro'] == 'COBRO MANUAL'
+    assert resultado['filas'][0]['capital_centavos'] == 5428
+    assert resultado['filas'][0]['iva_centavos'] == 499
 
     excel = ruta + '/excel'
     assert http.post(excel).status_code == 202

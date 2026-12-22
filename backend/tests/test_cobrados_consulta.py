@@ -78,7 +78,6 @@ class RevisarCobradosTests(unittest.TestCase):
 
     def query(self, **changes):
         params = dict(periodo_haber='202611', fecha_desde=10, fecha_hasta=11, tipo_prestamo=None, lista=None, banco_id=None)
-        params.update(movimiento_desde=None, movimiento_hasta=None)
         params.update(changes)
         sql = (ROOT / 'app/features/revisar_cobrados/consulta.sql').read_text(encoding='utf-8').replace('prestaprod.', '')
         return self.db.execute(sql, params).fetchall()
@@ -109,20 +108,6 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(len(self.query(periodo_haber=None, fecha_desde=None, fecha_hasta=None)), 4)
         self.assertEqual(len(self.query(periodo_haber=None, fecha_desde=11, fecha_hasta=None)), 2)
         self.assertEqual(len(self.query(periodo_haber=None, fecha_desde=None, fecha_hasta=10)), 2)
-
-    def test_aplicados_por_dia_de_movimiento_incluyen_listas_generadas_antes(self):
-        filas = self.query(fecha_desde=None, fecha_hasta=None, movimiento_desde=11, movimiento_hasta=11)
-        self.assertEqual([r['id_movimiento'] for r in filas], [12])
-        self.assertEqual(filas[0]['fechageneracion'], 10.5)
-        self.assertEqual(filas[0]['fecha_movimiento'], 11.3)
-
-    def test_rango_movimiento_no_resuelve_una_coincidencia_ambigua_por_fecha(self):
-        self.db.executescript('''
-            INSERT INTO cobro VALUES(102,1,2,1,12);
-            INSERT INTO cobrodetalle VALUES(102,1,'202510',20.15,66,101,2,12.7,'p1');
-            INSERT INTO prestamocuentacorriente VALUES(14,102,1,66,101,1,2,12.3,20.15,1,0);
-        ''')
-        self.assertEqual(self.query(fecha_desde=None, fecha_hasta=None, movimiento_desde=11, movimiento_hasta=11), [])
 
     def test_filtro_banco_usa_canal_de_salida_y_separa_bna(self):
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=0)], ['BNA', 'BNA'])
