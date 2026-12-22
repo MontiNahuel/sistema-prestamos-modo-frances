@@ -64,10 +64,14 @@ def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monke
         assert 'fecha_desde' not in params and 'fecha_hasta' not in params
         assert params['movimiento_desde'] == datetime(2026, 11, 4)
         assert params['movimiento_hasta'] == datetime(2026, 11, 4)
-        assert 'm.idtipomovimiento IN (2, 5)' in sql
+        assert 'JOIN prestaprod.prestamocuotas pc' in sql
         assert 'm.fechamovimiento >= :movimiento_desde' in sql
         cobro = fila(Decimal('75.27'))
-        contable = (*cobro[:11], None, *cobro[12:], 'COBRO MANUAL', Decimal('54.28'), Decimal('16.00'), Decimal('4.99'), None, None)
+        contable = (
+            *cobro[:11], None, *cobro[12:], 'COBRO MANUAL',
+            Decimal('54.28'), Decimal('16.00'), Decimal('4.99'), None, None,
+            'Prestador de prueba', '202610', Decimal('100'), 'NINGUNA', 'NO VENDIDO', 'Prueba', 'Socio',
+        )
         lotes = iter([[contable], []])
         yield SimpleNamespace(fetchmany=lambda size: next(lotes))
 
@@ -95,6 +99,55 @@ def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monke
             b'Movimiento desde' in libro.read(nombre) and b'2026-11-04' in libro.read(nombre)
             for nombre in libro.namelist() if nombre.startswith('xl/worksheets/sheet')
         )
+
+
+def test_liquidacion_filtra_haber_del_lote_y_totaliza_las_filas_del_excel(monkeypatch):
+    cobro = fila(Decimal('75.27'))
+    metadata = ('COBRO ENTE', 50, 20, Decimal('5.27'), None, None)
+    base = ('Prestador de prueba', '202508', Decimal('100'))
+    propia = (*cobro, *metadata, *base, 'NINGUNA', 'NO VENDIDO', 'Prueba', 'Socio')
+    vendida = (*cobro, *metadata, *base, 'VENTA', 'CARTERA', 'Prueba', 'Socio')
+
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        assert params['periodo_haber'] == '202508'
+        assert params['movimiento_desde'] is params['movimiento_hasta'] is None
+        assert params['prestador_id'] == 66
+        assert params['tipo_cobro_id'] == 1
+        assert params['estado_cuota'] is None
+        assert 'c.periodo_haber = :periodo_haber' in sql
+        assert 'TRIM(pc.periodohaber) AS haber_cuota' in sql
+        assert 'm.idcobro = d.idcobro AND m.idcobroreg = d.idcobroreg' in sql
+        lotes = iter([[propia, vendida], []])
+        yield SimpleNamespace(fetchmany=lambda size: next(lotes))
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    filtros = {'modo': 'aplicados', 'liquidacion': True}
+    assert http.post(URL, json=filtros).status_code == 422
+    assert http.post(URL, json={**filtros, 'periodo_haber': '202508', 'movimiento_desde': '2025-09-15'}).status_code == 422
+    r = http.post(URL, json={**filtros, 'periodo_haber': '202508', 'prestador_id': 66, 'tipo_cobro_id': 1})
+    assert r.status_code == 202
+    ruta = f"{URL}/consultas/{r.json()['id']}"
+    datos = esperar(http, ruta).json()
+    assert datos['movimientos'] == datos['registros_detalle'] == 2
+    assert datos['aplicado'] == 15054
+    assert datos['importe_cuota'] == 20000
+    assert datos['filas'][0]['periodohaber'] == '202610'
+    assert datos['filas'][0]['periodo_lote'] == '202508'
+    assert datos['filas'][0]['importe_cuota_centavos'] == 10000
+
+    excel = ruta + '/excel'
+    assert http.post(excel).status_code == 202
+    assert esperar(http, excel).json()['estado'] == 'lista'
+    descarga = http.get(excel, params={'descargar': True})
+    with ZipFile(BytesIO(descarga.content)) as libro:
+        resumen = libro.read('xl/worksheets/sheet2.xml')
+        assert b'>150.54<' in resumen and b'>200<' in resumen
+        assert b'Neto' not in resumen
+        detalle = libro.read('xl/worksheets/sheet3.xml')
+        assert b'Haber del lote' in detalle and b'Haber de la cuota' in detalle
+        assert b'202508' in detalle and b'202610' in detalle
 
 
 def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):

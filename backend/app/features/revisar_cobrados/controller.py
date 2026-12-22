@@ -23,6 +23,10 @@ SQL_APLICADOS = Path(__file__).with_name('aplicados.sql').read_text(encoding='ut
 
 class FiltrosCobrados(BaseModel):
     modo: Literal['cobrados', 'aplicados'] = 'cobrados'
+    liquidacion: bool = False
+    prestador_id: Optional[int] = Field(default=None, gt=0)
+    tipo_cobro_id: Optional[int] = Field(default=None, gt=0)
+    estado_cuota: Literal[1, 2] | None = None
     solo_reversiones: bool = False
     incluir_cuota_social: bool = True
     periodo_haber: Optional[str] = Field(default=None, max_length=6)
@@ -55,6 +59,11 @@ class FiltrosCobrados(BaseModel):
                 raise ValueError('Ingresá ambas fechas de movimiento para consultar aplicados.')
             if self.movimiento_desde > self.movimiento_hasta:
                 raise ValueError('La fecha de movimiento desde no puede ser posterior a hasta.')
+        if self.liquidacion:
+            if self.modo != 'aplicados':
+                raise ValueError('La liquidación corresponde a Cobranzas aplicadas.')
+            if not self.periodo_haber and not self.movimiento_desde:
+                raise ValueError('Ingresá el haber del lote o un rango de fechas de movimiento.')
         return self
 
 
@@ -97,6 +106,21 @@ def bancos(contable: bool = False):
     return [{'id': 0, 'nombre': 'BNA'}] + [{'id': id_canal, 'nombre': nombre} for id_canal, nombre in filas]
 
 
+@router.get('/prestadores')
+def prestadores():
+    _, filas = ejecutar('SELECT idprestador, descripcion FROM prestaprod.prestador ORDER BY descripcion')
+    return [{'id': codigo, 'nombre': nombre} for codigo, nombre in filas]
+
+
+@router.get('/tipos-cobro')
+def tipos_cobro():
+    _, filas = ejecutar(
+        "SELECT idtipocobro, descripcion FROM prestaprod.tipocobro "
+        "WHERE idtipocobro IN (1, 3, 5) AND habilitado = 'H' ORDER BY descripcion"
+    )
+    return [{'id': codigo, 'nombre': nombre} for codigo, nombre in filas]
+
+
 @router.post('', status_code=202)
 def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtener_perfil_verificado)):
     """Prepara el resultado completo sin bloquear la petición web."""
@@ -106,10 +130,11 @@ def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtene
         'banco_id': req.banco_id,
     }
     filtros = req.model_dump(mode='json')
-    if req.movimiento_desde and req.movimiento_hasta:
+    if req.liquidacion or req.movimiento_desde:
         parametros.update(
-            movimiento_desde=datetime.combine(req.movimiento_desde, datetime.min.time()),
-            movimiento_hasta=datetime.combine(req.movimiento_hasta, datetime.min.time()),
+            movimiento_desde=datetime.combine(req.movimiento_desde, datetime.min.time()) if req.movimiento_desde else None,
+            movimiento_hasta=datetime.combine(req.movimiento_hasta, datetime.min.time()) if req.movimiento_hasta else None,
+            prestador_id=req.prestador_id, tipo_cobro_id=req.tipo_cobro_id, estado_cuota=req.estado_cuota,
         )
         filtros.update(incluir_cuota_social=True, solo_reversiones=False)
         sql = SQL_APLICADOS

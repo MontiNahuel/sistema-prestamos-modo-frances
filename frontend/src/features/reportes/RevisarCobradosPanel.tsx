@@ -11,12 +11,19 @@ const { columnas: columnasRendiciones, notas } = reporteCobrados([]);
 const columnasContables: Columna[] = [
   { key: 'fecha_movimiento', titulo: 'Fecha contable', tipo: 'fecha-hora' },
   { key: 'dni', titulo: 'DNI' },
-  { key: 'idprestador', titulo: 'Prestador' },
+  { key: 'apellido', titulo: 'Apellido' },
+  { key: 'nombre', titulo: 'Nombre' },
+  { key: 'prestador', titulo: 'Prestador' },
   { key: 'idprestamo', titulo: 'Préstamo' },
   { key: 'idcuota', titulo: 'Cuota' },
+  { key: 'periodohaber', titulo: 'Haber de la cuota' },
+  { key: 'periodo_lote', titulo: 'Haber de la liquidación' },
+  { key: 'propietario', titulo: 'Propietario' },
+  { key: 'tipo_operacion', titulo: 'Tipo de operación' },
   { key: 'tipo_cobro', titulo: 'Tipo de cobro' },
   { key: 'fuente_cobro', titulo: 'Movimiento' },
   { key: 'banco', titulo: 'Canal' },
+  { key: 'importe_cuota_centavos', titulo: 'Importe de la cuota', tipo: 'dinero' },
   { key: 'importe_aplicado_centavos', titulo: 'Importe aplicado', tipo: 'dinero' },
   { key: 'capital_centavos', titulo: 'Capital', tipo: 'dinero' },
   { key: 'interes_centavos', titulo: 'Interés', tipo: 'dinero' },
@@ -26,6 +33,7 @@ const columnasContables: Columna[] = [
   { key: 'id_movimiento', titulo: 'ID asiento' },
 ];
 type ModoConsulta = 'cobrados' | 'aplicados';
+type OpcionCatalogo = { id: number; nombre: string };
 
 interface ResumenLista {
   lista: string;
@@ -33,9 +41,6 @@ interface ResumenLista {
   cobrado: number;
   registros_aplicados: number;
   cuotas_revertidas: number;
-  aplicado: number | null;
-  revertido: number;
-  aplicado_neto: number | null;
   movimientos_reversion_sin_atribuir: number;
   registros_sin_importe_individual: number;
   estado_imputacion: string;
@@ -74,8 +79,7 @@ interface DatosCobrados {
   listas_aplicadas: number;
   movimientos: number;
   aplicado: number | null;
-  revertido: number;
-  aplicado_neto: number | null;
+  importe_cuota?: number | null;
   movimientos_revertidos: number;
   cuotas_revertidas: number;
   movimientos_reversion_sin_atribuir: number;
@@ -115,22 +119,29 @@ function Paginacion({ pagina, paginas, ocupado, cambiar, detalle }: {
   );
 }
 
-export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?: { desde: string; hasta: string } }) {
+export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada }: {
+  periodoMovimiento?: { desde: string; hasta: string };
+  abrirCobranzaAplicada: () => void;
+}) {
   const porMovimiento = Boolean(periodoMovimiento);
   const columnas = porMovimiento ? columnasContables : columnasRendiciones;
   const [filtros, setFiltros] = useState({
     periodo_haber: '', fecha_desde: periodoMovimiento?.desde ?? '', fecha_hasta: periodoMovimiento?.hasta ?? '',
     tipo_prestamo: '', banco: '', solo_reversiones: false,
-    incluir_cuota_social: true,
+    incluir_cuota_social: true, prestador: '', tipo_cobro: '', estado_cuota: '',
   });
   const [tipos, setTipos] = useState<string[]>([]);
   const [cargandoTipos, setCargandoTipos] = useState(true);
   const [errorTipos, setErrorTipos] = useState('');
   const [bancos, setBancos] = useState<{ id: number; nombre: string }[]>([]);
   const [errorBancos, setErrorBancos] = useState('');
+  const [catalogosLiquidacion, setCatalogosLiquidacion] = useState<{ prestadores: OpcionCatalogo[]; tiposCobro: OpcionCatalogo[] }>({
+    prestadores: [], tiposCobro: [],
+  });
+  const [errorLiquidacion, setErrorLiquidacion] = useState('');
   const [intentoTipos, setIntentoTipos] = useState(0);
   const [resultado, setResultado] = useState<DatosCobrados | null>(null);
-  const [modo, setModo] = useState<ModoConsulta>(porMovimiento ? 'aplicados' : 'cobrados');
+  const modo: ModoConsulta = porMovimiento ? 'aplicados' : 'cobrados';
   const [consultaId, setConsultaId] = useState('');
   const [listas, setListas] = useState<ResumenLista[]>([]);
   const [pendientes, setPendientes] = useState<ListaPendiente[]>([]);
@@ -150,6 +161,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
     const control = new AbortController();
     setErrorTipos('');
     setErrorBancos('');
+    setErrorLiquidacion('');
     setCargandoTipos(true);
     const queryCatalogo = porMovimiento ? '?contable=true' : '';
     apiClient<string[]>(`${URL_REPORTE}/tipos${queryCatalogo}`, { signal: control.signal, cache: 'no-store' })
@@ -159,6 +171,19 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
     apiClient<{ id: number; nombre: string }[]>(`${URL_REPORTE}/bancos${queryCatalogo}`, { signal: control.signal, cache: 'no-store' })
       .then(datos => { if (!control.signal.aborted) setBancos(datos); })
       .catch(err => { if (!control.signal.aborted) setErrorBancos(mensajeConsulta(err, 'No se pudieron cargar los bancos.')); });
+    if (porMovimiento) {
+      const opciones = { signal: control.signal, cache: 'no-store' } as const;
+      Promise.all([
+        apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/prestadores`, opciones),
+        apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/tipos-cobro`, opciones),
+      ])
+        .then(([prestadores, tiposCobro]) => {
+          if (!control.signal.aborted) setCatalogosLiquidacion({ prestadores, tiposCobro });
+        })
+        .catch(err => {
+          if (!control.signal.aborted) setErrorLiquidacion(mensajeConsulta(err, 'No se pudieron cargar los filtros de liquidación.'));
+        });
+    }
     return () => control.abort();
   }, [intentoTipos, porMovimiento]);
   useEffect(() => () => {
@@ -172,7 +197,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
     const opciones = new Set([...listas, ...pendientes].map(l => l.lista));
     return [...opciones].sort().map(nombre => <option key={nombre} value={nombre}>{nombre}</option>);
   }, [listas, pendientes]);
-  const esAplicados = resultado?.modo === 'aplicados';
+  const esAplicados = porMovimiento;
   const incluyeCuotaSocial = resultado?.incluir_cuota_social ?? true;
   const tituloCobrado = incluyeCuotaSocial ? 'Total cobrado confirmado' : 'Cobrado menos cuota social verificada';
   const registrosDetalle = resultado?.registros_detalle ?? (esAplicados ? resultado?.registros_aplicados : resultado?.registros) ?? 0;
@@ -212,24 +237,41 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
     limpiarResultado();
   }
 
-  async function consultar(modoConsulta: ModoConsulta, filtrosConsulta = filtros) {
+  async function consultar(filtrosConsulta = filtros) {
     if (filtrosBloqueados) return;
+    if (porMovimiento) {
+      const { periodo_haber, fecha_desde, fecha_hasta } = filtrosConsulta;
+      if (Boolean(fecha_desde) !== Boolean(fecha_hasta)) {
+        setError('Completá ambas fechas de movimiento o dejá las dos vacías.');
+        return;
+      }
+      if (!periodo_haber && !fecha_desde) {
+        setError('Ingresá el haber de la liquidación o un rango completo de fechas de movimiento.');
+        return;
+      }
+    }
     peticion.current?.abort();
     const control = new AbortController();
     peticion.current = control;
     limpiarResultado();
-    setModo(modoConsulta);
     setCargando(true);
     try {
       const { id } = await apiClient<{ id: string }>(URL_REPORTE, {
         method: 'POST', signal: control.signal,
         body: JSON.stringify({
-          modo: modoConsulta,
+          modo,
           solo_reversiones: filtrosConsulta.solo_reversiones,
           incluir_cuota_social: filtrosConsulta.incluir_cuota_social,
           periodo_haber: filtrosConsulta.periodo_haber || null,
           ...(porMovimiento
-            ? { movimiento_desde: filtrosConsulta.fecha_desde, movimiento_hasta: filtrosConsulta.fecha_hasta }
+            ? {
+              liquidacion: true,
+              movimiento_desde: filtrosConsulta.fecha_desde || null,
+              movimiento_hasta: filtrosConsulta.fecha_hasta || null,
+              prestador_id: filtrosConsulta.prestador ? Number(filtrosConsulta.prestador) : null,
+              tipo_cobro_id: filtrosConsulta.tipo_cobro ? Number(filtrosConsulta.tipo_cobro) : null,
+              estado_cuota: filtrosConsulta.estado_cuota ? Number(filtrosConsulta.estado_cuota) : null,
+            }
             : { fecha_desde: filtrosConsulta.fecha_desde || null, fecha_hasta: filtrosConsulta.fecha_hasta || null }),
           tipo_prestamo: filtrosConsulta.tipo_prestamo || null,
           banco_id: filtrosConsulta.banco === '' ? null : Number(filtrosConsulta.banco),
@@ -308,22 +350,22 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
 
   return <>
     <h3>{porMovimiento ? 'Cobranzas aplicadas · Oracle' : 'Revisar cobrados · base histórica Oracle'}</h3>
-    <p className="reportes-ayuda">{porMovimiento
-      ? 'El rango usa la fecha del asiento en Oracle. Incluye pagos vigentes y reaplicaciones, incluidos los cobros manuales.'
-      : 'Todos los filtros son opcionales. Dejá vacías las fechas de generación para incluir todas las listas del período haber, aunque se hayan generado en otro mes.'}</p>
+    {porMovimiento ? <>
+      <p className="reportes-ayuda">El haber te dice a qué mes corresponde el descuento. La fecha de movimiento te dice cuándo se registró el cobro. Por ejemplo, un descuento del haber de agosto puede quedar registrado en septiembre.</p>
+      <p className="reportes-ayuda">Para ver todo el haber de agosto, poné 202508 y dejá las fechas vacías. Si también ponés fechas, vas a ver solo los cobros de ese haber registrados en esos días. El total aplicado suma lo que se registró como cobrado y el importe de la cuota muestra cuánto valía cada cuota.</p>
+    </> : <p className="reportes-ayuda">Todos los filtros son opcionales. Dejá vacías las fechas de generación para incluir todas las listas del período haber, aunque se hayan generado en otro mes.</p>}
     <form className="reportes-filtros" onSubmit={e => {
       e.preventDefault();
-      const boton = (e.nativeEvent as SubmitEvent).submitter;
-      void consultar(porMovimiento || (boton instanceof HTMLButtonElement && boton.value === 'aplicados') ? 'aplicados' : 'cobrados');
+      void consultar();
     }}>
-      <label>Período haber (AAAAMM)
+      <label>{porMovimiento ? 'Haber de la liquidación (AAAAMM)' : 'Período haber (AAAAMM)'}
         <input disabled={filtrosBloqueados} inputMode="numeric" pattern="[0-9]{4}(0[1-9]|1[0-2])" maxLength={6} placeholder="Ej. 202611" value={filtros.periodo_haber} onChange={e => cambiar({ periodo_haber: e.target.value })} />
       </label>
       <label>{porMovimiento ? 'Movimiento desde' : 'Desde (generación)'}
-        <input disabled={filtrosBloqueados} required={porMovimiento} type="date" max={filtros.fecha_hasta || undefined} value={filtros.fecha_desde} onChange={e => cambiar({ fecha_desde: e.target.value })} />
+        <input disabled={filtrosBloqueados} type="date" max={filtros.fecha_hasta || undefined} value={filtros.fecha_desde} onChange={e => cambiar({ fecha_desde: e.target.value })} />
       </label>
       <label>{porMovimiento ? 'Movimiento hasta (inclusive)' : 'Hasta (generación, inclusive)'}
-        <input disabled={filtrosBloqueados} required={porMovimiento} type="date" min={filtros.fecha_desde || undefined} value={filtros.fecha_hasta} onChange={e => cambiar({ fecha_hasta: e.target.value })} />
+        <input disabled={filtrosBloqueados} type="date" min={filtros.fecha_desde || undefined} value={filtros.fecha_hasta} onChange={e => cambiar({ fecha_hasta: e.target.value })} />
       </label>
       <label>Banco / canal
         <select disabled={filtrosBloqueados} value={filtros.banco} onChange={e => cambiar({ banco: e.target.value })}>
@@ -338,9 +380,33 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
           {cargandoTipos && <option disabled>Cargando tipos…</option>}
         </select>
       </label>
+      {porMovimiento && <>
+        <label>Prestador
+          <select disabled={filtrosBloqueados} value={filtros.prestador} onChange={e => cambiar({ prestador: e.target.value })}>
+            <option value="">Todos los prestadores</option>
+            {catalogosLiquidacion.prestadores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+          </select>
+        </label>
+        <label>Tipo de cobro
+          <select disabled={filtrosBloqueados} value={filtros.tipo_cobro} onChange={e => cambiar({ tipo_cobro: e.target.value })}>
+            <option value="">Todos los tipos de cobro</option>
+            {catalogosLiquidacion.tiposCobro.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}
+          </select>
+        </label>
+        <label>Estado de la cuota
+          <select disabled={filtrosBloqueados} value={filtros.estado_cuota} onChange={e => cambiar({ estado_cuota: e.target.value })}>
+            <option value="">Todas las cuotas</option>
+            <option value="1">Propia</option>
+            <option value="2">Vendida</option>
+          </select>
+        </label>
+      </>}
       <div className="flex flex-wrap gap-2">
-        {!porMovimiento && <button className="reportes-primario" type="submit" value="cobrados" disabled={ocupado}>Consultar cobrados</button>}
-        <button className="reportes-primario" type="submit" value="aplicados" disabled={ocupado}>Consultar aplicados</button>
+        <button className="reportes-primario" type="submit" disabled={ocupado}>{porMovimiento ? 'Consultar aplicados' : 'Consultar cobrados'}</button>
+        {porMovimiento && (filtros.fecha_desde || filtros.fecha_hasta) && (
+          <button type="button" className="underline text-blue-700" disabled={filtrosBloqueados} onClick={() => cambiar({ fecha_desde: '', fecha_hasta: '' })}>Limpiar fechas</button>
+        )}
+        {!porMovimiento && <button type="button" className="underline text-blue-700" onClick={abrirCobranzaAplicada}>Ir a Cobranza aplicada</button>}
       </div>
       {!porMovimiento && <div className="basis-full grid grid-cols-1 gap-x-6 md:grid-cols-[max-content_max-content]">
         <label className="reportes-check">
@@ -358,11 +424,12 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
       <button type="button" className="underline text-blue-700" disabled={filtrosBloqueados} onClick={() => {
         const porHaber = { ...filtros, periodo_haber: haberDelRango, fecha_desde: '', fecha_hasta: '' };
         setFiltros(porHaber);
-        void consultar(modo, porHaber);
+        void consultar(porHaber);
       }}>Consultar haber {haberDelRango} completo</button>
     </p>}
     {errorTipos && <div className="reportes-advertencia" role="status">No se pudo cargar el catálogo de tipos. {errorTipos} <button type="button" onClick={() => setIntentoTipos(n => n + 1)}>Reintentar catálogo</button></div>}
     {errorBancos && <div className="reportes-advertencia" role="status">No se pudo cargar el catálogo de bancos. {errorBancos} <button type="button" onClick={() => setIntentoTipos(n => n + 1)}>Reintentar catálogo</button></div>}
+    {errorLiquidacion && <div className="reportes-advertencia" role="status">{errorLiquidacion} <button type="button" onClick={() => setIntentoTipos(n => n + 1)}>Reintentar catálogo</button></div>}
     {error && <div className="reportes-error" role="alert">{error}</div>}
     {cargando && <p role="status">Consultando {modo} en Oracle. El histórico completo puede tardar unos minutos.</p>}
     {resultado && <>
@@ -370,20 +437,15 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
         {porMovimiento ? <>
           <div><span>Movimientos aplicados</span><strong>{resultado.movimientos.toLocaleString('es-AR')}</strong></div>
           <div><span>Total aplicado</span><strong>{formatMoney(resultado.aplicado ?? 0)}</strong></div>
-        </> : esAplicados ? <>
-          <div><span>Movimientos verificados</span><strong>{resultado.movimientos.toLocaleString('es-AR')}</strong></div>
-          <div><span>Listas con imputaciones</span><strong>{resultado.listas_aplicadas.toLocaleString('es-AR')}</strong></div>
-          <div><span>Total aplicado verificable</span><strong>{resultado.aplicado === null ? 'Sin verificar' : formatMoney(resultado.aplicado)}</strong></div>
-          <div><span>Revertido verificable en el mes</span><strong>{resultado.aplicado == null || resultado.revertido == null ? 'Sin verificar' : formatMoney(resultado.revertido)}</strong></div>
-          <div><span>Aplicado neto verificable</span><strong>{resultado.aplicado_neto == null ? 'Sin verificar' : formatMoney(resultado.aplicado_neto)}</strong></div>
+          <div><span>Total importe de las cuotas</span><strong>{formatMoney(resultado.importe_cuota ?? 0)}</strong></div>
         </> : <>
           <div><span>Registros cobrados</span><strong>{resultado.registros.toLocaleString('es-AR')}</strong></div>
           <div><span>Listas con cobros</span><strong>{resultado.cantidad_listas.toLocaleString('es-AR')}</strong></div>
         </>}
         {!porMovimiento && <div><span>{tituloCobrado}</span><strong>{formatMoney(resultado.cobrado)}</strong></div>}
         {registrosSinConfirmacion > 0 && <>
-          <div><span>{esAplicados ? 'Registros presentados a revisar' : 'Registros sin confirmación'}</span><strong>{registrosSinConfirmacion.toLocaleString('es-AR')}</strong></div>
-          <div><span>{esAplicados ? 'Importe presentado a revisar' : 'Importe presentado sin confirmación'}</span><strong>{formatMoney(importeSinConfirmacion)}</strong></div>
+          <div><span>Registros sin confirmación</span><strong>{registrosSinConfirmacion.toLocaleString('es-AR')}</strong></div>
+          <div><span>Importe presentado sin confirmación</span><strong>{formatMoney(importeSinConfirmacion)}</strong></div>
         </>}
       </div>
       {resultado.cuota_social != null && resultado.cuota_social > 0 && <p className="reportes-ayuda">
@@ -396,7 +458,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
         Movimientos afectados por reversiones del mismo mes · {resultado.movimientos_revertidos.toLocaleString('es-AR')}.
       </p>}
       {resultado.movimientos_reversion_sin_atribuir > 0 && <p className="reportes-advertencia" role="status">
-        Movimientos con impagos por revisar · {resultado.movimientos_reversion_sin_atribuir.toLocaleString('es-AR')}. El neto solo resta las reversiones que se pudieron vincular al asiento.
+        Movimientos con impagos por revisar · {resultado.movimientos_reversion_sin_atribuir.toLocaleString('es-AR')}.
       </p>}
       {esAplicados && resultado.sin_importe_individual > 0 && <p className="reportes-ayuda">
         El importe aplicado queda sin desglosar en {resultado.sin_importe_individual.toLocaleString('es-AR')} de los registros. Cada asiento se suma una sola vez.
@@ -409,11 +471,11 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
         </label>
         <button type="button" className="reportes-excel" disabled={ocupado || (!resultado.registros && !pendientesVisibles.length)} onClick={() => void exportar()}>{exportando ? 'Preparando Excel…' : 'Descargar Excel (.xlsx)'}</button>
       </div>
-      {pendientesVisibles.length > 0 && <section className="reportes-resultado mb-5" aria-labelledby="cobrados-presentaciones">
+      {!porMovimiento && pendientesVisibles.length > 0 && <section className="reportes-resultado mb-5" aria-labelledby="cobrados-presentaciones">
         <div className="reportes-barra">
           <div>
-            <h3 id="cobrados-presentaciones">{esAplicados ? 'Presentaciones a revisar' : 'Presentaciones sin estado de cobro'}</h3>
-            <p>{esAplicados ? 'El importe presentado corresponde a la solicitud de débito. El estado indica qué respuesta encontró Oracle para cada lista.' : 'Oracle registra el importe presentado. La acreditación de estos registros sigue sin confirmar.'}</p>
+            <h3 id="cobrados-presentaciones">Presentaciones sin estado de cobro</h3>
+            <p>Oracle registra el importe presentado. La acreditación de estos registros sigue sin confirmar.</p>
           </div>
         </div>
         <div className="reportes-tabla" tabIndex={0}>
@@ -430,7 +492,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
         </div>
         {paginasPendientes > 1 && <Paginacion pagina={paginaPendientes} paginas={paginasPendientes} cambiar={setPaginaPendientes} />}
         <details className="border-t border-slate-200" open={!registrosDetalle}>
-          <summary className="cursor-pointer px-5 py-4 font-semibold">{esAplicados ? 'Detalle de presentaciones a revisar' : 'Detalle de registros sin confirmación'}</summary>
+          <summary className="cursor-pointer px-5 py-4 font-semibold">Detalle de registros sin confirmación</summary>
           <div className="reportes-tabla" tabIndex={0} aria-label="Detalle de presentaciones" aria-busy={cargandoPagina}>
             <table>
               <thead><tr>
@@ -438,21 +500,19 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
                 <th scope="col">Tipo de producto</th><th scope="col">Plan del producto</th><th scope="col">Tipo de préstamo</th>
                 <th scope="col">Lista</th><th scope="col">ID registro</th><th scope="col">Cuota</th>
                 <th scope="col">Período haber</th><th scope="col">Generación</th><th scope="col">Importe presentado</th>
-                {esAplicados && <th scope="col">Resultado en presentación</th>}
               </tr></thead>
               <tbody>{resultado.filas_pendientes?.map(p => <tr key={`${p.lista}-${p.id_registro}`}>
                 <td>{p.dni ?? 'No disponible'}</td><td>{p.numero_cuenta ?? 'No disponible'}</td><td>{p.idprestamo}</td>
                 <td>{p.tipo_producto ?? 'No disponible'}</td><td>{p.plan_producto ?? 'No disponible'}</td><td>{p.tipo_prestamo}</td>
                 <td>{p.lista}</td><td>{p.id_registro}</td><td>{p.idcuota}</td><td>{p.periodohaber}</td>
                 <td>{formatearFechaCobrado(p.fechageneracion)}</td><td>{formatMoney(p.presentado_centavos)}</td>
-                {esAplicados && <td>{p.resultado_presentacion ?? 'Sin estado'}</td>}
               </tr>)}</tbody>
             </table>
           </div>
           {paginasDetallePendiente > 1 && <Paginacion pagina={paginaDetallePendiente} paginas={paginasDetallePendiente} ocupado={ocupado} cambiar={n => void cargarPagina(pagina, lista, n)} detalle />}
         </details>
       </section>}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start">
+      <div className={porMovimiento ? undefined : 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start'}>
         <div className="reportes-resultado min-w-0">
           <div className="reportes-barra"><h3>Detalle de {resultado.modo} · {registrosDetalle.toLocaleString('es-AR')} registros</h3></div>
           <div className="reportes-tabla" tabIndex={0} aria-label={esAplicados ? 'Detalle de aplicados' : 'Detalle de cobrados'} aria-busy={cargandoPagina}>
@@ -483,7 +543,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
                 {!resultado.filas.length && <tr><td colSpan={columnas.length} className="reportes-sin-datos">{
                   filtros.solo_reversiones
                     ? 'No se encontraron reversiones del mismo mes con estos filtros.'
-                    : esAplicados ? 'No hay imputaciones verificables con estos filtros.' : 'No se encontraron cobros con estos filtros.'
+                    : esAplicados ? 'No se encontraron cobranzas aplicadas con estos filtros.' : 'No se encontraron cobros con estos filtros.'
                 }</td></tr>}
               </tbody>
             </table>
@@ -502,7 +562,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
           </div>
           <div className="reportes-tabla" tabIndex={0}>
             <table>
-              <thead><tr><th scope="col">Lista / Imputación</th><th scope="col">{esAplicados ? 'Aplicado' : 'Cobrado'}</th></tr></thead>
+              <thead><tr><th scope="col">Lista / Imputación</th><th scope="col">Cobrado</th></tr></thead>
               <tbody>{listasVisibles.slice((paginaListas - 1) * POR_PAGINA, paginaListas * POR_PAGINA).map(f =>
                 <tr key={f.lista}>
                   <td className="whitespace-normal min-w-40">
@@ -513,10 +573,7 @@ export function RevisarCobradosPanel({ periodoMovimiento }: { periodoMovimiento?
                     </p>}
                   </td>
                   <td className="reportes-numerico">
-                    {esAplicados ? (f.aplicado === null ? 'Sin verificar' : formatMoney(f.aplicado)) : formatMoney(f.cobrado)}
-                    {esAplicados && <p>Cobrado · {formatMoney(f.cobrado)}</p>}
-                    {esAplicados && f.revertido > 0 && <p className="text-red-800">Revertido · {formatMoney(f.revertido)}</p>}
-                    {esAplicados && f.revertido > 0 && f.aplicado_neto !== null && <p>Neto · {formatMoney(f.aplicado_neto)}</p>}
+                    {formatMoney(f.cobrado)}
                     {f.movimientos_reversion_sin_atribuir > 0 && <p>Impagos por revisar</p>}
                   </td>
                 </tr>

@@ -57,7 +57,7 @@ class Consulta:
 
     @property
     def contable(self) -> bool:
-        return self.filtros.get('movimiento_desde') is not None
+        return self.filtros.get('liquidacion', False) or self.filtros.get('movimiento_desde') is not None
 
     @property
     def db(self) -> Path:
@@ -133,7 +133,12 @@ def _convertir(fila, incluye_cuota_social):
     cuota_social_centavos = _centavos(cuota_social) if cuota_social is not None else None
     if not incluye_cuota_social and cuota_social_centavos is not None:
         cobrado -= cuota_social_centavos
-    tipo_cobro, capital, interes, iva, ajuste, recargo = contable or [None] * 6
+    if contable:
+        (tipo_cobro, capital, interes, iva, ajuste, recargo,
+         prestador, periodo_lote, importe_cuota, tipo_operacion, propietario, apellido, nombre) = contable
+    else:
+        tipo_cobro = capital = interes = iva = ajuste = recargo = None
+        prestador = periodo_lote = importe_cuota = tipo_operacion = propietario = apellido = nombre = None
     return (
         origen, banco, lista, id_lista, cobrado, id_cobro, id_registro, prestamo, cuota,
         periodo, generacion.isoformat() if generacion else None, tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
@@ -145,6 +150,8 @@ def _convertir(fila, incluye_cuota_social):
         _centavos(importe_revertido) if importe_revertido is not None else None, reversiones_sin_atribuir,
         idprestador, cuota_social_centavos, tipo_cobro,
         *(_centavos(x) if x is not None else None for x in (capital, interes, iva, ajuste, recargo)),
+        prestador, periodo_lote, _centavos(importe_cuota) if importe_cuota is not None else None,
+        tipo_operacion, propietario, apellido, nombre,
     )
 
 
@@ -176,7 +183,9 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     importe_revertido_mes_centavos INTEGER, reversiones_sin_atribuir INTEGER,
                     idprestador INTEGER, cuota_social_centavos INTEGER, tipo_cobro TEXT,
                     capital_centavos INTEGER, interes_centavos INTEGER, iva_centavos INTEGER,
-                    ajuste_centavos INTEGER, recargo_centavos INTEGER
+                    ajuste_centavos INTEGER, recargo_centavos INTEGER,
+                    prestador TEXT, periodo_lote TEXT, importe_cuota_centavos INTEGER,
+                    tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -185,11 +194,13 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 35) + ')',
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 42) + ')',
                         (_convertir(fila, consulta.incluye_cuota_social) for fila in lote),
                     )
             _verificar_vigencia(consulta)
-            db.executescript('''
+            # Liquidación suma las filas del informe. La conciliación cuenta cada asiento una vez.
+            clave_movimiento = 'rowid' if consulta.contable else 'id_movimiento'
+            db.executescript(f'''
                 CREATE INDEX ix_detalle_lista ON detalle(lista_cobro);
                 CREATE INDEX ix_detalle_aplicado ON detalle(lista_cobro) WHERE id_movimiento IS NOT NULL;
                 CREATE TABLE cuotas_revertidas AS
@@ -207,11 +218,12 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                                MAX(importe_revertido_mes_centavos) AS revertido,
                                MAX(reversiones_sin_atribuir) AS sin_atribuir
                         FROM detalle WHERE id_movimiento IS NOT NULL
-                        GROUP BY lista_cobro, id_movimiento
+                        GROUP BY lista_cobro, {clave_movimiento}
                     ) GROUP BY lista_cobro
                 )
                 SELECT d.lista_cobro AS lista, COUNT(*) AS registros,
                        SUM(d.importe_cobrado_centavos) AS cobrado,
+                       SUM(d.importe_cuota_centavos) AS importe_cuota,
                        COALESCE(SUM(d.cuota_social_centavos), 0) AS cuota_social,
                        COUNT(*) - COUNT(d.cuota_social_centavos) AS registros_sin_desglose_cs,
                        COUNT(d.id_movimiento) AS registros_aplicados,
@@ -327,7 +339,8 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
                       COALESCE(SUM(movimientos_revertidos), 0) AS movimientos_revertidos,
                       COALESCE(SUM(revertido), 0) AS revertido, SUM(aplicado_neto) AS aplicado_neto,
                       COALESCE(SUM(movimientos_reversion_sin_atribuir), 0) AS movimientos_reversion_sin_atribuir,
-                      SUM(aplicado) AS aplicado, COALESCE(SUM(registros_sin_importe_individual), 0) AS sin_importe_individual
+                      SUM(aplicado) AS aplicado, SUM(importe_cuota) AS importe_cuota,
+                      COALESCE(SUM(registros_sin_importe_individual), 0) AS sin_importe_individual
                FROM listas'''
             + where_pendientes, params,
         ).fetchone()
@@ -406,12 +419,15 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
     )
     if consulta.contable:
         columnas = (
-            ('fecha_movimiento', 'Fecha contable'), ('dni', 'DNI'), ('idprestador', 'Prestador'),
-            ('idprestamo', 'Préstamo'), ('idcuota', 'Cuota'), ('tipo_cobro', 'Tipo de cobro'),
-            ('fuente_cobro', 'Movimiento'), ('banco', 'Canal'), ('id_cobro', 'ID lote de cobro'),
-            ('importe_aplicado_centavos', 'Importe aplicado'), ('capital_centavos', 'Capital'),
-            ('interes_centavos', 'Interés'), ('iva_centavos', 'IVA'), ('ajuste_centavos', 'Ajuste'),
-            ('recargo_centavos', 'Recargo adm.'), ('id_movimiento', 'ID asiento'),
+            ('prestador', 'Prestador'), ('banco', 'Canal'), ('idprestamo', 'Préstamo'),
+            ('idcuota', 'Cuota'), ('periodohaber', 'Haber de la cuota'),
+            ('importe_aplicado_centavos', 'Importe aplicado'), ('fecha_movimiento', 'Fecha de movimiento'),
+            ('tipo_operacion', 'Tipo de operación'), ('propietario', 'Propietario'),
+            ('importe_cuota_centavos', 'Importe de la cuota'), ('capital_centavos', 'Capital'),
+            ('interes_centavos', 'Interés'), ('iva_centavos', 'IVA'), ('recargo_centavos', 'Recargo adm.'),
+            ('ajuste_centavos', 'Ajuste'), ('apellido', 'Apellido'), ('nombre', 'Nombre'), ('dni', 'DNI'),
+            ('periodo_lote', 'Haber del lote'), ('tipo_cobro', 'Tipo de cobro'),
+            ('id_cobro', 'ID lote de cobro'), ('id_movimiento', 'ID asiento'),
         )
     try:
         with closing(sqlite3.connect(consulta.db)) as db, xlsxwriter.Workbook(str(consulta.excel), {
@@ -458,13 +474,17 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
             if consulta.contable:
                 condiciones_rows = [
                     ('Fuente', 'Cuenta corriente de préstamos de Oracle'),
-                    ('Movimiento desde', consulta.filtros['movimiento_desde']),
-                    ('Movimiento hasta (inclusive)', consulta.filtros['movimiento_hasta']),
-                    ('Período haber', consulta.filtros.get('periodo_haber') or 'Todos'),
+                    ('Haber del lote de cobro', consulta.filtros.get('periodo_haber') or 'Todos'),
+                    ('Movimiento desde', consulta.filtros.get('movimiento_desde') or 'Sin límite'),
+                    ('Movimiento hasta (inclusive)', consulta.filtros.get('movimiento_hasta') or 'Sin límite'),
                     ('Tipo de préstamo', consulta.filtros.get('tipo_prestamo') or 'Todos'),
                     ('Canal', banco),
+                    ('Prestador', consulta.filtros.get('prestador_id') or 'Todos'),
+                    ('Tipo de cobro', consulta.filtros.get('tipo_cobro_id') or 'Todos'),
+                    ('Cuotas', {1: 'Propias', 2: 'Vendidas'}.get(consulta.filtros.get('estado_cuota'), 'Todas')),
                     ('Lote de cobro', lista or 'Todos'),
-                    ('Importe aplicado', 'Pagos y reaplicaciones positivos vigentes. Incluye cobros manuales.'),
+                    ('Importe aplicado', 'Importe del movimiento asociado al lote de cobro.'),
+                    ('Importe de la cuota', 'Valor de la cuota en Oracle. Se informa por separado del importe aplicado.'),
                     ('Consulta', consulta.generado),
                 ]
             for i, fila in enumerate(condiciones_rows, 1):
@@ -474,14 +494,18 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 resumen = libro.add_worksheet('Resumen')
                 resumen.set_column(0, 0, 34)
                 resumen.set_column(1, 1, 22)
-                cantidad, total = db.execute(
-                    f'SELECT COUNT(*), COALESCE(SUM(importe_aplicado_centavos), 0) FROM detalle{where}',
+                cantidad, total, importe_cuota = db.execute(
+                    '''SELECT COALESCE(SUM(movimientos), 0), COALESCE(SUM(aplicado), 0),
+                              SUM(importe_cuota) FROM listas''' + where_pendientes,
                     params,
                 ).fetchone()
                 resumen.write_row(0, 0, ['Concepto', 'Valor'], cabecera)
                 resumen.write_row(1, 0, ['Movimientos aplicados', cantidad])
                 resumen.write(2, 0, 'Total aplicado')
                 resumen.write_number(2, 1, total / 100, dinero)
+                resumen.write(3, 0, 'Total importe de cuotas')
+                if importe_cuota is not None:
+                    resumen.write_number(3, 1, importe_cuota / 100, dinero)
             else:
                 resumen = libro.add_worksheet('Estado por lista')
                 resumen.set_column(0, 0, 34)

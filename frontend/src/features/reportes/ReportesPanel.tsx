@@ -147,6 +147,7 @@ export function ReportesPanel({
     numeroCuota: '',
     todoPeriodo: true
   });
+  const [periodoOracle, setPeriodoOracle] = useState({ desde: '', hasta: '' });
   const [filtrosInactivas, setFiltrosInactivas] = useState(FILTROS_PERSONAS_INACTIVAS_VACIOS);
   const filtrosIniciales = useRef(filtros);
   const [resultado, setResultado] = useState<{
@@ -167,7 +168,10 @@ export function ReportesPanel({
     useState<Prestamo | null>(null);
   const [cargandoDetalle, setCargandoDetalle] = useState<string | null>(null);
 
-  function cambiar(cambios: Partial<FiltrosReporte>) {
+  function cambiar(cambios: Partial<FiltrosReporte>, usarFechasOracle = false) {
+    if (cambios.tipo === 'cobranzas-oracle') {
+      setPeriodoOracle(usarFechasOracle ? { desde: filtros.desde, hasta: filtros.hasta } : { desde: '', hasta: '' });
+    }
     peticion.current?.abort();
     peticion.current = null;
     peticionDetalle.current?.abort();
@@ -371,7 +375,8 @@ export function ReportesPanel({
       {filtros.tipo === 'proyeccion-cuota-social' ? <ProyeccionCuotaSocialPanel /> : (
         <RevisarCobradosPanel
           key={filtros.tipo}
-          periodoMovimiento={filtros.tipo === 'cobranzas-oracle' ? { desde: filtros.desde, hasta: filtros.hasta } : undefined}
+          periodoMovimiento={filtros.tipo === 'cobranzas-oracle' ? periodoOracle : undefined}
+          abrirCobranzaAplicada={() => cambiar({ tipo: 'cobranzas-oracle' })}
         />
       )}
     </section>
@@ -665,7 +670,7 @@ export function ReportesPanel({
       {filtros.tipo === 'cobranzas' && (
         <p className="reportes-ayuda">
           Estás consultando el Sistema Francés.{' '}
-          <button type="button" className="underline text-blue-700" onClick={() => cambiar({ tipo: 'cobranzas-oracle' })}>
+          <button type="button" className="underline text-blue-700" onClick={() => cambiar({ tipo: 'cobranzas-oracle' }, true)}>
             Consultar aplicados en Oracle con estas fechas
           </button>
         </p>

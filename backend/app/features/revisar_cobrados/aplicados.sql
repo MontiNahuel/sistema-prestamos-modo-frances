@@ -1,36 +1,63 @@
--- Un asiento por movimiento de pago en la cuenta corriente de prestamos.
-SELECT tm.descripcion AS fuente_cobro, ca.descripcion AS banco,
-       CASE WHEN m.idcobro IS NOT NULL THEN 'Cobro #' || TO_CHAR(m.idcobro)
-            ELSE 'Sin lote de cobro' END AS lista_cobro,
-       m.idcobro AS id_lista, ROUND(m.importe, 2) AS importe_cobrado,
-       m.idcobro AS id_cobro, m.idcobroreg AS id_registro, m.idprestamo, m.idcuota,
-       COALESCE(TRIM(d.periodohaber), TRIM(c.periodo_haber)) AS periodohaber,
-       NULL AS fechageneracion, tp.descripcion AS tipo_prestamo,
-       NULL AS fecha_aplicacion, NULL AS numero_cuenta,
-       tt.descripcion AS tipo_producto, t.descripcion AS plan_producto,
-       ROUND(m.importe, 2) AS importe_aplicado,
-       TRIM(TO_CHAR(per.documento_nro)) AS dni, m.fechamovimiento AS fecha_movimiento,
-       m.idprestamoctacte AS id_movimiento, ROUND(m.importe, 2) AS importe_movimiento,
-       NULL AS estado_lote, NULL AS reversiones_mes,
-       NULL AS primera_reversion_mes, NULL AS ultima_reversion_mes,
-       NULL AS importe_revertido_mes, NULL AS reversiones_sin_atribuir,
-       m.idprestador, NULL AS cuota_social_verificada,
-       tc.descripcion AS tipo_cobro, m.capital, m.interes, m.iva, m.ajuste, m.recargoadm
-FROM prestaprod.prestamocuentacorriente m
-JOIN prestaprod.tipomovimiento tm ON tm.idtipomovimiento = m.idtipomovimiento
-LEFT JOIN prestaprod.cobro c ON c.idcobro = m.idcobro
-LEFT JOIN prestaprod.cobrodetalle d ON d.idcobro = m.idcobro AND d.idcobroreg = m.idcobroreg
-LEFT JOIN prestaprod.tipocobro tc ON tc.idtipocobro = c.idtipocobro
-LEFT JOIN prestaprod.canal ca ON ca.idcanal = c.idcanal
-LEFT JOIN prestaprod.prestamo p ON p.idprestador = m.idprestador AND p.idprestamo = m.idprestamo
-LEFT JOIN prestaprod.persona per ON per.idpersona = p.idpersona
-LEFT JOIN prestaprod.tipoprestamo tp ON tp.idtipoprestamo = COALESCE(p.idtipoprestamo, c.idtipoprestamo)
-LEFT JOIN prestaprod.tablaprestamo t ON t.idtablaprestamo = p.idtablaprestamo
-LEFT JOIN prestaprod.tipotablaprestamo tt ON tt.idtipotablaprestamo = t.idtipotabla
-WHERE m.idtipomovimiento IN (2, 5) AND m.idestadoctacte = 1 AND m.importe > 0
-  AND m.fechamovimiento >= :movimiento_desde
-  AND m.fechamovimiento < CAST(:movimiento_hasta AS DATE) + 1
-  AND (:periodo_haber IS NULL OR COALESCE(TRIM(d.periodohaber), TRIM(c.periodo_haber)) = :periodo_haber)
-  AND (:tipo_prestamo IS NULL OR tp.descripcion = :tipo_prestamo)
-  AND (:banco_id IS NULL OR c.idcanal = :banco_id)
-ORDER BY m.fechamovimiento DESC, m.idprestamoctacte DESC
+-- Mismo universo que LiquidaciondeCobranzas del sistema anterior.
+WITH cartera AS (
+    SELECT ocp.idprestador, ocp.idprestamo, toc.descripcion AS tipo_operacion,
+           prop.descripcion AS propietario
+    FROM prestaprod.operacioncarteraprestamo ocp
+    JOIN prestaprod.operacioncartera oc ON oc.idoperacioncartera = ocp.idoperacioncartera
+    JOIN prestaprod.tipooperacioncartera toc ON toc.idtipooperacioncartera = oc.idtipooperacioncartera
+    JOIN prestaprod.propietariocartera prop ON prop.idpropietariocartera = oc.idpropietariocartera
+), movimientos AS (
+    SELECT m.idprestador, m.idprestamo, m.idcuota, m.idcobro, m.idcobroreg,
+           m.idprestamoctacte, m.fechamovimiento, m.importe, m.capital, m.interes,
+           m.iva, m.ajuste, m.recargoadm, tm.descripcion AS movimiento,
+           pr.descripcion AS prestador, ca.descripcion AS canal,
+           TRIM(c.periodo_haber) AS periodo_lote, TRIM(pc.periodohaber) AS haber_cuota,
+           pc.importecuota, tc.descripcion AS tipo_cobro, tp.descripcion AS tipo_prestamo,
+           per.apellido, per.nombre, per.documento_nro,
+           CASE pc.idestadopropietariocuota WHEN 1 THEN 'NINGUNA' ELSE caa.tipo_operacion END AS tipo_operacion,
+           CASE pc.idestadopropietariocuota WHEN 1 THEN 'NO VENDIDO' ELSE caa.propietario END AS propietario
+    FROM prestaprod.cobro c
+    JOIN prestaprod.cobrodetalle d ON d.idcobro = c.idcobro
+    JOIN prestaprod.prestamocuentacorriente m ON m.idcobro = d.idcobro AND m.idcobroreg = d.idcobroreg
+    JOIN prestaprod.prestamocuotas pc ON pc.idprestador = m.idprestador
+        AND pc.idprestamo = m.idprestamo AND pc.idcuota = m.idcuota
+    JOIN prestaprod.prestador pr ON pr.idprestador = pc.idprestador
+    JOIN prestaprod.prestamo p ON p.idprestador = pc.idprestador AND p.idprestamo = pc.idprestamo
+    JOIN prestaprod.tipoente te ON te.idtipoprestamo = p.idtipoprestamo AND te.idtipoente = p.idtipoente
+    JOIN prestaprod.persona per ON per.idpersona = p.idpersona
+    JOIN prestaprod.canal ca ON ca.idcanal = c.idcanal
+    LEFT JOIN cartera caa ON pc.idestadopropietariocuota = 2
+        AND caa.idprestador = m.idprestador AND caa.idprestamo = m.idprestamo
+    LEFT JOIN prestaprod.tipomovimiento tm ON tm.idtipomovimiento = m.idtipomovimiento
+    LEFT JOIN prestaprod.tipocobro tc ON tc.idtipocobro = c.idtipocobro
+    LEFT JOIN prestaprod.tipoprestamo tp ON tp.idtipoprestamo = c.idtipoprestamo
+    WHERE (pc.idestadopropietariocuota = 1 OR
+           (pc.idestadopropietariocuota = 2 AND caa.idprestamo IS NOT NULL))
+      AND (:periodo_haber IS NULL OR c.periodo_haber = :periodo_haber)
+      AND (:movimiento_desde IS NULL OR m.fechamovimiento >= :movimiento_desde)
+      AND (:movimiento_hasta IS NULL OR m.fechamovimiento < CAST(:movimiento_hasta AS DATE) + 1)
+      AND (:tipo_prestamo IS NULL OR tp.descripcion = :tipo_prestamo)
+      AND (:banco_id IS NULL OR c.idcanal = :banco_id)
+      AND (:prestador_id IS NULL OR m.idprestador = :prestador_id)
+      AND (:tipo_cobro_id IS NULL OR c.idtipocobro = :tipo_cobro_id)
+      AND (:estado_cuota IS NULL OR pc.idestadopropietariocuota = :estado_cuota)
+), filas AS (
+    -- En la opción Todos, el UNION del informe viejo elimina las filas repetidas.
+    SELECT m.*, ROW_NUMBER() OVER (
+        PARTITION BY prestador, canal, idprestamo, idcuota, haber_cuota, importe, fechamovimiento,
+            tipo_operacion, propietario, importecuota, capital, interes, iva, recargoadm, ajuste,
+            idcobroreg, apellido, nombre, documento_nro
+        ORDER BY idprestamoctacte, idcobro
+    ) AS posicion
+    FROM movimientos m
+)
+SELECT movimiento, canal, 'Cobro #' || TO_CHAR(idcobro) AS lista_cobro,
+       idcobro, ROUND(importe, 2), idcobro, idcobroreg, idprestamo, idcuota, haber_cuota,
+       NULL, tipo_prestamo, NULL, NULL, NULL, NULL, ROUND(importe, 2),
+       TRIM(TO_CHAR(documento_nro)), fechamovimiento, idprestamoctacte, ROUND(importe, 2),
+       NULL, NULL, NULL, NULL, NULL, NULL, idprestador, NULL,
+       tipo_cobro, capital, interes, iva, ajuste, recargoadm,
+       prestador, periodo_lote, importecuota, tipo_operacion, propietario, apellido, nombre
+FROM filas
+WHERE :estado_cuota IS NOT NULL OR posicion = 1
+ORDER BY fechamovimiento DESC, idprestamoctacte DESC, propietario, tipo_operacion
