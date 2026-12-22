@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   buscarPersonasPorFechaAlta,
+  descargarExcelAltasFaltantes,
   listarTiposOrganismo,
 } from './filtrosMasivosApi';
 import type {
   BuscarPorFechaAltaResponse,
+  CampoFechaOracle,
+  FuenteBusquedaAltas,
   TipoOrganismoItem,
 } from './filtrosMasivosApi';
 
@@ -21,15 +24,21 @@ export function AgregarPorFechaAltaCard({
 }: Props) {
   const [fechaDesde, setFechaDesde] = useState('');
   const [fechaHasta, setFechaHasta] = useState('');
+  const [fuente, setFuente] = useState<FuenteBusquedaAltas>('ORACLE_PRESTAMO');
+  const [campoFechaOracle, setCampoFechaOracle] = useState<CampoFechaOracle>('VENCIMIENTO_CUOTA');
+  const [numeroCuota, setNumeroCuota] = useState('1');
+  const [soloCuotasActivas, setSoloCuotasActivas] = useState(true);
   const [tipos, setTipos] = useState<TipoOrganismoItem[]>([]);
   const [tiposSeleccionados, setTiposSeleccionados] = useState<Set<number>>(new Set());
   const [busquedaTipo, setBusquedaTipo] = useState('');
   const [mostrarTipos, setMostrarTipos] = useState(false);
 
   const [buscando, setBuscando] = useState(false);
+  const [descargandoFaltantes, setDescargandoFaltantes] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultado, setResultado] = useState<BuscarPorFechaAltaResponse | null>(null);
   const [verMuestra, setVerMuestra] = useState(false);
+  const [verNoSincronizadas, setVerNoSincronizadas] = useState(false);
 
   useEffect(() => {
     void listarTiposOrganismo()
@@ -65,20 +74,56 @@ export function AgregarPorFechaAltaCard({
       setError('La fecha de alta desde no puede ser posterior a la fecha hasta.');
       return;
     }
+    const cuotaParsed = numeroCuota.trim() ? Number(numeroCuota.trim()) : null;
+    if (
+      fuente === 'ORACLE_PRESTAMO' &&
+      campoFechaOracle === 'VENCIMIENTO_CUOTA' &&
+      cuotaParsed !== null &&
+      (!Number.isInteger(cuotaParsed) || cuotaParsed < 1 || cuotaParsed > 360)
+    ) {
+      setError('El Nº de cuota debe ser un entero entre 1 y 360 (o vacío para todas).');
+      return;
+    }
+
     setBuscando(true);
     try {
       const res = await buscarPersonasPorFechaAlta({
         fecha_desde: fechaDesde,
         fecha_hasta: fechaHasta,
         tipo_ids: Array.from(tiposSeleccionados),
+        fuente,
+        campo_fecha_oracle: campoFechaOracle,
+        numero_cuota:
+          fuente === 'ORACLE_PRESTAMO' && campoFechaOracle === 'VENCIMIENTO_CUOTA'
+            ? cuotaParsed
+            : null,
+        solo_cuotas_activas: soloCuotasActivas,
       });
       setResultado(res);
       setVerMuestra(false);
+      setVerNoSincronizadas(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudieron consultar las altas.');
       setResultado(null);
     } finally {
       setBuscando(false);
+    }
+  };
+
+  const handleDescargarFaltantes = async () => {
+    if (!resultado || resultado.id_personas_no_sincronizadas.length === 0) return;
+    setDescargandoFaltantes(true);
+    setError(null);
+    try {
+      await descargarExcelAltasFaltantes(resultado.id_personas_no_sincronizadas);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar el Excel de altas faltantes.'
+      );
+    } finally {
+      setDescargandoFaltantes(false);
     }
   };
 
@@ -110,18 +155,56 @@ export function AgregarPorFechaAltaCard({
 
   return (
     <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-      <div className="mb-1 text-sm font-semibold text-slate-800">
-        3. Agregar por fecha de alta
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-slate-800">
+          3. Agregar por fecha / vencimiento
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="alta-fuente" className="font-medium text-slate-600">
+            Origen:
+          </label>
+          <select
+            id="alta-fuente"
+            value={fuente}
+            onChange={(e) => setFuente(e.target.value as FuenteBusquedaAltas)}
+            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+          >
+            <option value="ORACLE_PRESTAMO">Oracle Préstamos / Cuotas</option>
+            <option value="COOPYA_PERSONA">CoopYa Personas (solo FechaAlta)</option>
+          </select>
+
+          {fuente === 'ORACLE_PRESTAMO' && (
+            <>
+              <label htmlFor="oracle-campo-fecha" className="font-medium text-slate-600">
+                Fecha:
+              </label>
+              <select
+                id="oracle-campo-fecha"
+                value={campoFechaOracle}
+                onChange={(e) => setCampoFechaOracle(e.target.value as CampoFechaOracle)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+              >
+                <option value="VENCIMIENTO_CUOTA">Vencimiento cuota (Caída)</option>
+                <option value="FECHA_ALTA">Alta del préstamo</option>
+              </select>
+            </>
+          )}
+        </div>
       </div>
       <p className="m-0 mb-3 text-xs text-slate-500">
-        Busca personas en CoopYa (activas y no activas) dadas de alta entre ambas fechas, con
-        filtro opcional por Tipo de Organismo.
+        {fuente === 'ORACLE_PRESTAMO'
+          ? campoFechaOracle === 'VENCIMIENTO_CUOTA'
+            ? 'Busca en Oracle por fecha de vencimiento de cuota (igual que Caída de Cuotas) con filtro por Nº de cuota y cruza contra CoopYa para detectar personas faltantes.'
+            : 'Busca préstamos dados de alta en Oracle entre ambas fechas (incluye renovaciones) y valida su existencia en CoopYa.'
+          : 'Busca personas en CoopYa (activas y no activas) dadas de alta entre ambas fechas, con filtro opcional por Tipo de Organismo.'}
       </p>
 
       <form onSubmit={(e) => void handleBuscar(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <div>
           <label htmlFor="alta-desde" className="mb-1 block text-xs font-medium text-slate-600">
-            Fecha alta desde *
+            {fuente === 'ORACLE_PRESTAMO' && campoFechaOracle === 'VENCIMIENTO_CUOTA'
+              ? 'Vencimiento desde *'
+              : 'Fecha alta desde *'}
           </label>
           <input
             id="alta-desde"
@@ -135,7 +218,9 @@ export function AgregarPorFechaAltaCard({
 
         <div>
           <label htmlFor="alta-hasta" className="mb-1 block text-xs font-medium text-slate-600">
-            Fecha alta hasta *
+            {fuente === 'ORACLE_PRESTAMO' && campoFechaOracle === 'VENCIMIENTO_CUOTA'
+              ? 'Vencimiento hasta *'
+              : 'Fecha alta hasta *'}
           </label>
           <input
             id="alta-hasta"
@@ -171,9 +256,40 @@ export function AgregarPorFechaAltaCard({
             disabled={buscando || deshabilitado || !fechaDesde || !fechaHasta}
             className="w-full cursor-pointer rounded-lg bg-slate-800 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50"
           >
-            {buscando ? 'Buscando altas...' : 'Buscar altas'}
+            {buscando ? 'Buscando...' : 'Buscar'}
           </button>
         </div>
+
+        {fuente === 'ORACLE_PRESTAMO' && (
+          <div className="sm:col-span-4 flex flex-wrap items-center gap-4 pt-1">
+            {campoFechaOracle === 'VENCIMIENTO_CUOTA' && (
+              <div className="flex items-center gap-2 text-xs">
+                <label htmlFor="oracle-nro-cuota" className="font-medium text-slate-600">
+                  Nº de cuota:
+                </label>
+                <input
+                  id="oracle-nro-cuota"
+                  type="number"
+                  min={1}
+                  max={360}
+                  value={numeroCuota}
+                  onChange={(e) => setNumeroCuota(e.target.value)}
+                  placeholder="Todas"
+                  className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800"
+                />
+                <span className="text-[11px] text-slate-500">(vacío = todas)</span>
+              </div>
+            )}
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={soloCuotasActivas}
+                onChange={(e) => setSoloCuotasActivas(e.target.checked)}
+              />
+              <span>Solo cuotas y préstamos activos (Pre-Liq / Liq)</span>
+            </label>
+          </div>
+        )}
       </form>
 
       {mostrarTipos && (
@@ -318,6 +434,75 @@ export function AgregarPorFechaAltaCard({
                   Mostrando primeros {resultado.muestra.length} de{' '}
                   {resultado.total.toLocaleString('es-AR')} registros. Al sumar a la bandeja se
                   incluyen todos.
+                </div>
+              )}
+            </div>
+          )}
+
+          {resultado.no_sincronizadas > 0 && (
+            <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-amber-900">
+                  <strong>
+                    {resultado.no_sincronizadas.toLocaleString('es-AR')} persona(s)
+                  </strong>{' '}
+                  tienen préstamo en Oracle en este rango pero{' '}
+                  <strong>aún no existen en CoopYa</strong> (no se pueden sumar al Masivo hasta
+                  importarlas).
+                </div>
+                <div className="flex items-center gap-2">
+                  {resultado.muestra_no_sincronizadas.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setVerNoSincronizadas((v) => !v)}
+                      className="cursor-pointer rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      {verNoSincronizadas ? 'Ocultar faltantes' : 'Ver faltantes'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={descargandoFaltantes}
+                    onClick={() => void handleDescargarFaltantes()}
+                    className="cursor-pointer rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {descargandoFaltantes
+                      ? 'Generando Excel...'
+                      : 'Descargar Excel de altas faltantes (.xlsx)'}
+                  </button>
+                </div>
+              </div>
+
+              {verNoSincronizadas && resultado.muestra_no_sincronizadas.length > 0 && (
+                <div className="mt-2.5 max-h-44 overflow-y-auto rounded border border-amber-200 bg-white">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-amber-200 bg-amber-50/70 text-[11px] uppercase text-amber-900">
+                        <th className="px-2.5 py-1.5">IdPersona</th>
+                        <th className="px-2.5 py-1.5">Persona</th>
+                        <th className="px-2.5 py-1.5">DNI</th>
+                        <th className="px-2.5 py-1.5">Fecha préstamo</th>
+                        <th className="px-2.5 py-1.5">Organismo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {resultado.muestra_no_sincronizadas.map((m) => (
+                        <tr key={m.id_persona} className="border-b border-amber-100">
+                          <td className="px-2.5 py-1 font-mono font-semibold text-slate-700">
+                            {m.id_persona}
+                          </td>
+                          <td className="px-2.5 py-1 text-slate-900">
+                            {[m.apellido, m.nombre].filter(Boolean).join(', ') || '-'}
+                          </td>
+                          <td className="px-2.5 py-1 font-mono text-slate-600">
+                            {m.numero_doc || '-'}
+                          </td>
+                          <td className="px-2.5 py-1 text-slate-600">{m.fecha_alta || '-'}</td>
+                          <td className="px-2.5 py-1 text-slate-600">{m.tipo_nombre || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>

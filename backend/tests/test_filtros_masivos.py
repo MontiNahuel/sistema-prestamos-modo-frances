@@ -241,3 +241,178 @@ def test_buscar_por_fecha_alta_valida_rango_y_incluye_inactivas(monkeypatch):
     assert "p.Tipo IN (?)" in fake_conn.cur.last_sql
     assert fake_conn.cur.last_params == [date(2026, 11, 1), date(2026, 12, 1), 14]
 
+
+def test_buscar_por_oracle_prestamo_separa_no_sincronizadas(monkeypatch):
+    from contextlib import contextmanager
+
+    class FakeOracleCursor:
+        def fetchall(self):
+            return [
+                (167048, "MANSILLA", "VANESA", "35759697", "2026-11-10", 53, "ASISTODO BAPRO CAJA 40"),
+                (143994, "MORAN", "SANDRA", "18007337", "2026-11-19", 53, "ASISTODO BAPRO CAJA 40"),
+                # Misma persona con segundo préstamo en el mismo rango -> debe deduplicarse
+                (143994, "MORAN", "SANDRA", "18007337", "2026-11-02", 53, "ASISTODO BAPRO CAJA 40"),
+                (167298, "RODRIGUEZ", "OSCAR", "12572718", "2026-11-28", 53, "ASISTODO BAPRO CAJA 40"),
+            ]
+
+    captured_oracle: dict = {}
+
+    @contextmanager
+    def _fake_oracle_cursor(sql, params=None, timeout_ms=20000):
+        captured_oracle["sql"] = sql
+        captured_oracle["params"] = params
+        yield FakeOracleCursor()
+
+    class FakeSqlCursor:
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchall(self):
+            return [
+                (167048, "MANSILLA", "VANESA", "35759697", 1, "2026-11-10", 53, "ASISTODO BAPRO CAJA 40"),
+                (143994, "MORAN", "SANDRA", "18007337", 1, "2020-02-27", 53, "ASISTODO BAPRO CAJA 40"),
+            ]
+
+    class FakeSqlConn:
+        def cursor(self):
+            return FakeSqlCursor()
+
+    @contextmanager
+    def _fake_sql_conn():
+        yield FakeSqlConn()
+
+    monkeypatch.setattr(fm_fecha_alta.oracle_client, "enabled", True)
+    monkeypatch.setattr(fm_fecha_alta.oracle_client, "cursor_consulta", _fake_oracle_cursor)
+    monkeypatch.setattr(fm_fecha_alta.coopya_db_client, "_connection", _fake_sql_conn)
+
+    res = fm_fecha_alta.buscar_personas_por_fecha_alta(
+        fecha_desde=date(2026, 12, 1),
+        fecha_hasta=date(2026, 12, 31),
+        tipo_ids=[53],
+        fuente="ORACLE_PRESTAMO",
+        campo_fecha_oracle="VENCIMIENTO_CUOTA",
+        numero_cuota=1,
+        solo_cuotas_activas=True,
+    )
+
+    assert res.fuente == "ORACLE_PRESTAMO"
+    assert res.campo_fecha_oracle == "VENCIMIENTO_CUOTA"
+    assert res.numero_cuota == 1
+    assert "prestaprod.prestamocuotas" in captured_oracle["sql"]
+    assert "pc.idcuota = :numero_cuota" in captured_oracle["sql"]
+    assert "pc.idestadocuota = 1" in captured_oracle["sql"]
+    assert "pr.idestadoprestamo IN (14, 15)" in captured_oracle["sql"]
+    assert captured_oracle["params"]["numero_cuota"] == 1
+    assert res.total == 2
+    assert res.activas == 2
+    assert res.inactivas == 0
+    assert res.id_personas == [167048, 143994]
+    assert res.no_sincronizadas == 1
+    assert res.id_personas_no_sincronizadas == [167298]
+    assert res.muestra_no_sincronizadas[0].estado == "NO_SINCRONIZADA"
+
+
+def test_armar_sql_oracle_soporta_todas_las_cuotas_y_fecha_alta():
+    sql_todas, params_todas = fm_fecha_alta._armar_sql_oracle(
+        fecha_desde=date(2026, 12, 1),
+        fecha_hasta=date(2026, 12, 31),
+        tipos_limpios=[],
+        campo_fecha_oracle="VENCIMIENTO_CUOTA",
+        numero_cuota=None,
+        solo_cuotas_activas=False,
+    )
+    assert "pc.fechavto >= :fecha_desde" in sql_todas
+    assert "idcuota = :numero_cuota" not in sql_todas
+    assert "pc.idestadocuota = 1" not in sql_todas
+    assert "numero_cuota" not in params_todas
+
+    sql_alta, _ = fm_fecha_alta._armar_sql_oracle(
+        fecha_desde=date(2026, 11, 1),
+        fecha_hasta=date(2026, 11, 30),
+        tipos_limpios=[53],
+        campo_fecha_oracle="FECHA_ALTA",
+        numero_cuota=None,
+        solo_cuotas_activas=True,
+    )
+    assert "FROM prestaprod.prestamo pr" in sql_alta
+    assert "pr.fechaalta >= :fecha_desde" in sql_alta
+    assert "pr.idestadoprestamo IN (14, 15)" in sql_alta
+
+
+def test_construir_fila_y_renderizar_xlsx_altas():
+    from app.features.filtros_masivos.personas_sync_excel import (
+        COLUMNAS_EXCEL_PERSONAS,
+        construir_fila_persona_alta,
+        renderizar_xlsx_altas,
+    )
+
+    fila = construir_fila_persona_alta(
+        persona={
+            "idpersona": 167298,
+            "iddocumento_tipo": 1,
+            "documento_nro": 12572718,
+            "cuil": 20125727181,
+            "apellido": "RODRIGUEZ",
+            "nombre": "OSCAR",
+            "fechanacimiento": date(1958, 5, 10),
+            "idsexo": "M",
+            "numeroente": "15000001",
+            "idestadopersona": 1,
+            "fechaalta": date(2026, 12, 4),
+            "idtipopersona": 1,  # Debe mapear TipoJub a None
+            "idcodigopostal": 1757,
+            "remuneracion": 500000.0,
+            "telefono_area": "011",
+            "telefono_nro": "44445555",
+        },
+        prestamo={
+            "idtipoprestamo": 57,
+            "idtipoente": 1147,
+            "idtablaprestamo": 1312,
+            "idnumerodescuento": "3890100740000174672308",
+            "fechaalta": date(2026, 12, 4),
+        },
+        bancos_por_codigo={"389": 4},
+        codigos_asentamiento_por_cp={"1757": "642701004"},
+    )
+
+    assert len(COLUMNAS_EXCEL_PERSONAS) == 48
+    assert fila["Sexo"] == 1
+    assert fila["TipoJub"] is None
+    assert fila["PlanId_CuotaSocial"] == 1
+    assert fila["PlanId_ServEsp"] == 1312
+    assert fila["Medio1_Tipo"] == 2
+    assert fila["Medio1_Valor"] == "3890100740000174672308"
+    assert fila["Medio1_Banco"] == 4
+    assert fila["Medio1_Predeterminado"] == 1
+    assert fila["CodigoAsentamiento"] == "642701004"
+
+    xlsx_bytes = renderizar_xlsx_altas(
+        [fila],
+        planes_pendientes=[{"IdPersona": 167298, "Oracle_IdTablaPrestamo": 1312}],
+    )
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        assert "xl/worksheets/sheet1.xml" in zf.namelist()
+        assert "xl/worksheets/sheet2.xml" in zf.namelist()
+
+
+def test_controller_exportar_excel_altas(monkeypatch):
+    app = FastAPI()
+    app.include_router(fm_controller.router, prefix="/api/v1")
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        fm_controller,
+        "exportar_excel_altas_oracle",
+        lambda ids: b"PK-FAKE-XLSX",
+    )
+
+    resp = client.post(
+        "/api/v1/reportes/monolito/filtros-masivos/exportar-excel-altas",
+        headers={"Authorization": "Bearer 8515cefa-007f-489e-a9f0-89e993903b3c"},
+        json={"id_personas": [167298, 167299]},
+    )
+    assert resp.status_code == 200
+    assert resp.content == b"PK-FAKE-XLSX"
+
+

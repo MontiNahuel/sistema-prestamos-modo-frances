@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 BancoFiltroMasivo = Literal["ICBC", "BAPRO", "BNA", "COMERCIO"]
 OrigenBaseLista = Literal["ACTUAL", "VERSION"]
+FuenteBusquedaAltas = Literal["COOPYA_PERSONA", "ORACLE_PRESTAMO"]
+CampoFechaOracle = Literal["VENCIMIENTO_CUOTA", "FECHA_ALTA"]
 
 
 class PersonaListaItem(BaseModel):
@@ -139,6 +141,10 @@ class BuscarPorFechaAltaRequest(BaseModel):
     fecha_desde: date
     fecha_hasta: date
     tipo_ids: List[int] = Field(default_factory=list)
+    fuente: FuenteBusquedaAltas = "COOPYA_PERSONA"
+    campo_fecha_oracle: CampoFechaOracle = "VENCIMIENTO_CUOTA"
+    numero_cuota: Optional[int] = Field(default=None, ge=1, le=360)
+    solo_cuotas_activas: bool = True
 
     @field_validator("tipo_ids")
     @classmethod
@@ -158,9 +164,26 @@ class BuscarPorFechaAltaResponse(BaseModel):
     fecha_desde: date
     fecha_hasta: date
     tipo_ids: List[int] = Field(default_factory=list)
+    fuente: FuenteBusquedaAltas = "COOPYA_PERSONA"
+    campo_fecha_oracle: CampoFechaOracle = "VENCIMIENTO_CUOTA"
+    numero_cuota: Optional[int] = None
     total: int
     activas: int
     inactivas: int
     id_personas: List[int] = Field(default_factory=list)
     muestra: List[PersonaFechaAltaItem] = Field(default_factory=list)
+    no_sincronizadas: int = 0
+    id_personas_no_sincronizadas: List[int] = Field(default_factory=list)
+    muestra_no_sincronizadas: List[PersonaFechaAltaItem] = Field(default_factory=list)
+
+
+class ExportarAltasExcelRequest(BaseModel):
+    id_personas: List[int] = Field(..., min_length=1, max_length=5000)
+
+    @field_validator("id_personas")
+    @classmethod
+    def validar_id_personas(cls, valores: List[int]) -> List[int]:
+        if any(not isinstance(v, int) or v <= 0 for v in valores):
+            raise ValueError("Todos los IdPersona deben ser enteros positivos.")
+        return list(dict.fromkeys(valores))
 

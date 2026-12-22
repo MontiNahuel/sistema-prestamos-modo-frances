@@ -2,6 +2,8 @@ import { apiClient, apiFetchRaw } from '../../services/api/client';
 
 export type BancoFiltroMasivo = 'ICBC' | 'BAPRO' | 'BNA' | 'COMERCIO';
 export type OrigenBaseLista = 'ACTUAL' | 'VERSION';
+export type FuenteBusquedaAltas = 'COOPYA_PERSONA' | 'ORACLE_PRESTAMO';
+export type CampoFechaOracle = 'VENCIMIENTO_CUOTA' | 'FECHA_ALTA';
 
 export const BANCOS_FILTRO_MASIVO: { value: BancoFiltroMasivo; label: string }[] = [
   { value: 'BAPRO', label: 'BAPRO' },
@@ -129,11 +131,17 @@ export interface BuscarPorFechaAltaResponse {
   fecha_desde: string;
   fecha_hasta: string;
   tipo_ids: number[];
+  fuente: FuenteBusquedaAltas;
+  campo_fecha_oracle: CampoFechaOracle;
+  numero_cuota: number | null;
   total: number;
   activas: number;
   inactivas: number;
   id_personas: number[];
   muestra: PersonaFechaAltaItem[];
+  no_sincronizadas: number;
+  id_personas_no_sincronizadas: number[];
+  muestra_no_sincronizadas: PersonaFechaAltaItem[];
 }
 
 const BASE = '/api/v1/reportes/monolito/filtros-masivos';
@@ -182,8 +190,12 @@ export function agregarRegistrosLista(
   });
 }
 
-async function dispararDescargaBlob(endpoint: string, nombreArchivo: string): Promise<void> {
-  const resp = await apiFetchRaw(endpoint);
+async function dispararDescargaBlob(
+  endpoint: string,
+  nombreArchivo: string,
+  options?: RequestInit
+): Promise<void> {
+  const resp = await apiFetchRaw(endpoint, options);
   const blob = await resp.blob();
   const url = URL.createObjectURL(blob);
   try {
@@ -220,9 +232,25 @@ export function buscarPersonasPorFechaAlta(payload: {
   fecha_desde: string;
   fecha_hasta: string;
   tipo_ids: number[];
+  fuente?: FuenteBusquedaAltas;
+  campo_fecha_oracle?: CampoFechaOracle;
+  numero_cuota?: number | null;
+  solo_cuotas_activas?: boolean;
 }): Promise<BuscarPorFechaAltaResponse> {
   return apiClient<BuscarPorFechaAltaResponse>(`${BASE}/buscar-por-fecha-alta`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function descargarExcelAltasFaltantes(idPersonas: number[]): Promise<void> {
+  const hoy = new Date().toISOString().slice(0, 10);
+  return dispararDescargaBlob(
+    `${BASE}/exportar-excel-altas`,
+    `Altas_Faltantes_CoopYa_${hoy}.xlsx`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ id_personas: idPersonas }),
+    }
+  );
 }

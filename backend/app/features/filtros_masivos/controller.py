@@ -6,6 +6,7 @@ from app.features.filtros_masivos.personas_fecha_alta import (
     buscar_personas_por_fecha_alta,
     listar_tipos_organismo,
 )
+from app.features.filtros_masivos.personas_sync_excel import exportar_excel_altas_oracle
 from app.features.filtros_masivos.schemas import (
     AgregarRegistrosRequest,
     AgregarRegistrosResponse,
@@ -13,6 +14,7 @@ from app.features.filtros_masivos.schemas import (
     BuscarListasResponse,
     BuscarPorFechaAltaRequest,
     BuscarPorFechaAltaResponse,
+    ExportarAltasExcelRequest,
     ListaActualResponse,
     ParsearExcelResponse,
     TipoOrganismoItem,
@@ -185,4 +187,24 @@ def buscar_por_fecha_alta(
         fecha_desde=payload.fecha_desde,
         fecha_hasta=payload.fecha_hasta,
         tipo_ids=payload.tipo_ids,
+        fuente=payload.fuente,
+        campo_fecha_oracle=payload.campo_fecha_oracle,
+        numero_cuota=payload.numero_cuota,
+        solo_cuotas_activas=payload.solo_cuotas_activas,
+    )
+
+
+@router.post("/exportar-excel-altas")
+def exportar_excel_altas(
+    payload: ExportarAltasExcelRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    _extraer_token_obligatorio(authorization)
+    contenido = exportar_excel_altas_oracle(payload.id_personas)
+    return Response(
+        content=contenido,
+        media_type=_XLSX_MIME,
+        headers={
+            "Content-Disposition": 'attachment; filename="Altas_Faltantes_CoopYa.xlsx"'
+        },
     )
