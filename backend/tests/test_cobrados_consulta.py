@@ -116,6 +116,14 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(filas[0]['fechageneracion'], 10.5)
         self.assertEqual(filas[0]['fecha_movimiento'], 11.3)
 
+    def test_rango_movimiento_no_resuelve_una_coincidencia_ambigua_por_fecha(self):
+        self.db.executescript('''
+            INSERT INTO cobro VALUES(102,1,2,1,12);
+            INSERT INTO cobrodetalle VALUES(102,1,'202510',20.15,66,101,2,12.7,'p1');
+            INSERT INTO prestamocuentacorriente VALUES(14,102,1,66,101,1,2,12.3,20.15,1,0);
+        ''')
+        self.assertEqual(self.query(fecha_desde=None, fecha_hasta=None, movimiento_desde=11, movimiento_hasta=11), [])
+
     def test_filtro_banco_usa_canal_de_salida_y_separa_bna(self):
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=0)], ['BNA', 'BNA'])
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=1)], ['MP'])

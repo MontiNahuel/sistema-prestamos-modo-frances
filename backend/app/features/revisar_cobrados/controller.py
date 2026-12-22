@@ -116,7 +116,10 @@ def detalle(
     if consulta.estado == 'reemplazada':
         raise HTTPException(409, 'Esta consulta fue reemplazada por otra más reciente.')
     if consulta.estado == 'error':
-        raise HTTPException(503, 'No se pudo preparar el reporte con Oracle. Intentá nuevamente.')
+        if consulta.codigo_error_oracle in ('ORA-01013', 'DPI-1067', 'DPY-4024'):
+            raise HTTPException(503, f'Oracle superó el tiempo de espera ({consulta.codigo_error_oracle}). Probá con un período más corto.')
+        referencia = f' Código Oracle: {consulta.codigo_error_oracle}.' if consulta.codigo_error_oracle else ''
+        raise HTTPException(503, f'No se pudo preparar el reporte con Oracle.{referencia}')
     return historico.detalle(consulta, pagina, lista, incluir_listas, pagina_pendiente)
 
 

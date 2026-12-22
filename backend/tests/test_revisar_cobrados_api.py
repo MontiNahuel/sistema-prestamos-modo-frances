@@ -239,6 +239,19 @@ def test_error_oracle_no_expone_conexion(monkeypatch):
     assert 'privados' not in r.text
 
 
+def test_error_consulta_muestra_codigo_sin_exponer_mensaje_del_servidor(monkeypatch):
+    def ejecutar(*args, **kwargs):
+        raise RuntimeError('Error Oracle [1013]: ORA-01013 detalles privados')
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    r = http.post(URL, json={'modo': 'aplicados'})
+    error = esperar(http, f"{URL}/consultas/{r.json()['id']}")
+    assert error.status_code == 503
+    assert 'ORA-01013' in error.json()['detail']
+    assert 'privados' not in error.text
+
+
 def test_sin_importe_no_inventa_cero(monkeypatch):
     @contextmanager
     def ejecutar(*args, **kwargs):

@@ -8,6 +8,15 @@ WITH parametros AS (
            CAST(:banco_id AS NUMBER) AS banco_id,
            CAST(:lista AS VARCHAR2(400)) AS lista
     FROM dual
+), cuotas_con_movimiento AS (
+    -- Acota las cuotas antes del cruce con las presentaciones. Se conservan
+    -- todas las respuestas y los movimientos de cada cuota para verificar unicidad.
+    SELECT /*+ materialize */ DISTINCT m.idprestador, m.idprestamo, m.idcuota
+    FROM prestaprod.prestamocuentacorriente m
+    CROSS JOIN parametros p
+    WHERE m.fechamovimiento >= p.movimiento_desde
+      AND m.fechamovimiento < p.movimiento_fin
+      AND m.idtipomovimiento = 2 AND m.idestadoctacte = 1
 ), cuotas_bna AS (
     SELECT /*+ materialize */ v.idprestamo, v.idcuota, v.fechageneracion,
            v.periodohaber, v.tipo_prestamo, v.prestador,
@@ -25,6 +34,11 @@ WITH parametros AS (
       AND (p.movimiento_fin IS NULL OR v.fechageneracion < p.movimiento_fin)
       AND (p.periodo_haber IS NULL OR v.periodohaber = p.periodo_haber)
       AND (p.tipo_prestamo IS NULL OR v.tipo_prestamo = p.tipo_prestamo)
+      AND (p.movimiento_desde IS NULL OR EXISTS (
+          SELECT 1 FROM cuotas_con_movimiento cm
+          JOIN prestaprod.prestador pr ON pr.idprestador = cm.idprestador
+          WHERE cm.idprestamo = v.idprestamo AND cm.idcuota = v.idcuota AND pr.descripcion = v.prestador
+      ))
       AND (UPPER(TRIM(v.estado_presentacion)) IN ('COBRADO', 'BAPRO', 'OK')
            OR UPPER(TRIM(v.motivo_mora)) = 'OK')
     GROUP BY v.idprestamo, v.idcuota, v.fechageneracion, v.periodohaber, v.tipo_prestamo, v.prestador
@@ -91,7 +105,12 @@ WITH parametros AS (
     FROM listas_mp e
     JOIN prestaprod.cobrompdetalle d ON d.idpresentacionmensualenv = e.id_lista
     LEFT JOIN prestaprod.cobromp h ON h.idcobromp = d.idcobromp
+    CROSS JOIN parametros p
     WHERE UPPER(TRIM(d.coderror)) = 'OK'
+      AND (p.movimiento_desde IS NULL OR EXISTS (
+          SELECT 1 FROM cuotas_con_movimiento cm
+          WHERE cm.idprestador = d.idprestador AND cm.idprestamo = d.idprestamo AND cm.idcuota = d.idcuota
+      ))
 ), mp_unicas AS (
     -- Sólo se usa una respuesta para enriquecer el registro de presentación.
     SELECT r.*,
@@ -127,8 +146,12 @@ WITH parametros AS (
     LEFT JOIN prestaprod.tipotablaprestamo tt ON tt.idtipotablaprestamo = t.idtipotabla
     LEFT JOIN prestaprod.persona per ON per.idpersona = NVL(m.idpersona, po.idpersona)
         AND per.iddocumento_tipo = 1
-    WHERE UPPER(TRIM(m.descripcion)) = 'OK'
-       OR (TRIM(m.descripcion) IS NULL AND d.importe IS NOT NULL)
+    CROSS JOIN parametros p
+    WHERE (UPPER(TRIM(m.descripcion)) = 'OK' OR (TRIM(m.descripcion) IS NULL AND d.importe IS NOT NULL))
+      AND (p.movimiento_desde IS NULL OR EXISTS (
+          SELECT 1 FROM cuotas_con_movimiento cm
+          WHERE cm.idprestador = m.idprestador AND cm.idprestamo = m.idprestamo AND cm.idcuota = m.idcuota
+      ))
 ), reporte AS (
     SELECT /*+ materialize */ * FROM bna
     UNION ALL
@@ -198,7 +221,10 @@ WITH parametros AS (
     JOIN prestaprod.cobrodetalle di ON di.idcobro = i.idcobro AND di.idcobroreg = i.idcobroreg
      AND di.periodohaber = a.periodohaber
      AND (di.numerodescuento = a.numerodescuento OR di.numerodescuento IS NULL OR a.numerodescuento IS NULL)
+    CROSS JOIN parametros p
     WHERE a.movimientos = 1 AND a.respuestas = 1
+      AND (p.movimiento_desde IS NULL OR a.fechamovimiento >= p.movimiento_desde)
+      AND (p.movimiento_fin IS NULL OR a.fechamovimiento < p.movimiento_fin)
 ), reversiones_por_pago AS (
     SELECT id_pago, COUNT(*) AS reversiones_mes,
            MIN(fechamovimiento) AS primera_reversion_mes,

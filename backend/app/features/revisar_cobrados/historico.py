@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 import logging
+import re
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -40,6 +41,7 @@ class Consulta:
     generado: str
     acceso: float
     estado: str = 'procesando'
+    codigo_error_oracle: str | None = None
     estado_excel: str = 'pendiente'
     lista_excel: str | None = None
     cancelada: Event = field(default_factory=Event)
@@ -267,8 +269,15 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                 CREATE UNIQUE INDEX ix_pendientes_lista ON pendientes(lista);
             ''')
         estado = 'lista'
-    except Exception:
+    except Exception as exc:
         estado = 'error'
+        causa = exc
+        while causa is not None:
+            codigo = re.search(r'\b(?:ORA-\d{5}|DP[IY]-\d{4})\b', str(causa))
+            if codigo:
+                consulta.codigo_error_oracle = codigo.group()
+                break
+            causa = causa.__cause__
         if not consulta.cancelada.is_set():
             logger.exception('Falló la preparación de Revisar cobrados')
     with _lock:
