@@ -239,17 +239,6 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
 
   async function consultar(filtrosConsulta = filtros) {
     if (filtrosBloqueados) return;
-    if (porMovimiento) {
-      const { periodo_haber, fecha_desde, fecha_hasta } = filtrosConsulta;
-      if (Boolean(fecha_desde) !== Boolean(fecha_hasta)) {
-        setError('Completá ambas fechas de movimiento o dejá las dos vacías.');
-        return;
-      }
-      if (!periodo_haber && !fecha_desde) {
-        setError('Ingresá el haber de la liquidación o un rango completo de fechas de movimiento.');
-        return;
-      }
-    }
     peticion.current?.abort();
     const control = new AbortController();
     peticion.current = control;
@@ -352,7 +341,7 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
     <h3>{porMovimiento ? 'Cobranzas aplicadas · Oracle' : 'Revisar cobrados · base histórica Oracle'}</h3>
     {porMovimiento ? <>
       <p className="reportes-ayuda">El haber te dice a qué mes corresponde el descuento. La fecha de movimiento te dice cuándo se registró el cobro. Por ejemplo, un descuento del haber de agosto puede quedar registrado en septiembre.</p>
-      <p className="reportes-ayuda">Para ver todo el haber de agosto, poné 202508 y dejá las fechas vacías. Si también ponés fechas, vas a ver solo los cobros de ese haber registrados en esos días. El total aplicado suma lo que se registró como cobrado y el importe de la cuota muestra cuánto valía cada cuota.</p>
+      <p className="reportes-ayuda">Todos los filtros son opcionales. Si los dejás vacíos, la consulta abarca todo el historial. Para ver solo el haber de agosto, poné 202508. Podés completar «Desde», «Hasta» o ambas para acotar por fecha de movimiento. El total aplicado suma lo que se registró como cobrado y el importe de la cuota muestra cuánto valía cada cuota.</p>
     </> : <p className="reportes-ayuda">Todos los filtros son opcionales. Dejá vacías las fechas de generación para incluir todas las listas del período haber, aunque se hayan generado en otro mes.</p>}
     <form className="reportes-filtros" onSubmit={e => {
       e.preventDefault();

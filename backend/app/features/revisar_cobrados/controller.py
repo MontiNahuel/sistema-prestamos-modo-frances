@@ -51,19 +51,13 @@ class FiltrosCobrados(BaseModel):
 
     @model_validator(mode='after')
     def rango_valido(self):
-        """Rechaza rangos invertidos de generación."""
+        """Valida los rangos y el origen de las fechas de movimiento."""
         if self.fecha_desde and self.fecha_hasta and self.fecha_desde > self.fecha_hasta:
             raise ValueError('La fecha desde no puede ser posterior a la fecha hasta.')
-        if self.movimiento_desde or self.movimiento_hasta:
-            if self.modo != 'aplicados' or not self.movimiento_desde or not self.movimiento_hasta:
-                raise ValueError('Ingresá ambas fechas de movimiento para consultar aplicados.')
-            if self.movimiento_desde > self.movimiento_hasta:
-                raise ValueError('La fecha de movimiento desde no puede ser posterior a hasta.')
-        if self.liquidacion:
-            if self.modo != 'aplicados':
-                raise ValueError('La liquidación corresponde a Cobranzas aplicadas.')
-            if not self.periodo_haber and not self.movimiento_desde:
-                raise ValueError('Ingresá el haber del lote o un rango de fechas de movimiento.')
+        if (self.liquidacion or self.movimiento_desde or self.movimiento_hasta) and self.modo != 'aplicados':
+            raise ValueError('La liquidación y las fechas de movimiento corresponden a Cobranzas aplicadas.')
+        if self.movimiento_desde and self.movimiento_hasta and self.movimiento_desde > self.movimiento_hasta:
+            raise ValueError('La fecha de movimiento desde no puede ser posterior a hasta.')
         return self
 
 
@@ -130,13 +124,13 @@ def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtene
         'banco_id': req.banco_id,
     }
     filtros = req.model_dump(mode='json')
-    if req.liquidacion or req.movimiento_desde:
+    if req.liquidacion or req.movimiento_desde or req.movimiento_hasta:
         parametros.update(
             movimiento_desde=datetime.combine(req.movimiento_desde, datetime.min.time()) if req.movimiento_desde else None,
             movimiento_hasta=datetime.combine(req.movimiento_hasta, datetime.min.time()) if req.movimiento_hasta else None,
             prestador_id=req.prestador_id, tipo_cobro_id=req.tipo_cobro_id, estado_cuota=req.estado_cuota,
         )
-        filtros.update(incluir_cuota_social=True, solo_reversiones=False)
+        filtros.update(liquidacion=True, incluir_cuota_social=True, solo_reversiones=False)
         sql = SQL_APLICADOS
     else:
         parametros.update(

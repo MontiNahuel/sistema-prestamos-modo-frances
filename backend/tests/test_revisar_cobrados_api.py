@@ -124,8 +124,8 @@ def test_liquidacion_filtra_haber_del_lote_y_totaliza_las_filas_del_excel(monkey
     monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
     http = client()
     filtros = {'modo': 'aplicados', 'liquidacion': True}
-    assert http.post(URL, json=filtros).status_code == 422
-    assert http.post(URL, json={**filtros, 'periodo_haber': '202508', 'movimiento_desde': '2025-09-15'}).status_code == 422
+    invertido = {**filtros, 'movimiento_desde': '2025-09-16', 'movimiento_hasta': '2025-09-15'}
+    assert http.post(URL, json=invertido).status_code == 422
     r = http.post(URL, json={**filtros, 'periodo_haber': '202508', 'prestador_id': 66, 'tipo_cobro_id': 1})
     assert r.status_code == 202
     ruta = f"{URL}/consultas/{r.json()['id']}"
@@ -148,6 +148,33 @@ def test_liquidacion_filtra_haber_del_lote_y_totaliza_las_filas_del_excel(monkey
         detalle = libro.read('xl/worksheets/sheet3.xml')
         assert b'Haber del lote' in detalle and b'Haber de la cuota' in detalle
         assert b'202508' in detalle and b'202610' in detalle
+
+
+@pytest.mark.parametrize(
+    ('filtros', 'desde', 'hasta'),
+    [
+        ({'liquidacion': True}, None, None),
+        ({'liquidacion': True, 'movimiento_desde': '2025-09-15'}, datetime(2025, 9, 15), None),
+        ({'movimiento_hasta': '2025-09-16'}, None, datetime(2025, 9, 16)),
+    ],
+)
+def test_cobranza_aplicada_admite_filtros_vacios_y_fechas_independientes(monkeypatch, filtros, desde, hasta):
+    @contextmanager
+    def ejecutar(sql, params, *, lote, timeout_ms):
+        assert 'JOIN prestaprod.prestamocuotas pc' in sql
+        assert params['movimiento_desde'] == desde
+        assert params['movimiento_hasta'] == hasta
+        assert all(params[k] is None for k in ('periodo_haber', 'tipo_prestamo', 'banco_id', 'prestador_id', 'tipo_cobro_id', 'estado_cuota'))
+        yield SimpleNamespace(fetchmany=lambda size: [])
+
+    monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
+    http = client()
+    r = http.post(URL, json={'modo': 'aplicados', **filtros})
+    assert r.status_code == 202
+    ruta = f"{URL}/consultas/{r.json()['id']}"
+    datos = esperar(http, ruta).json()
+    assert datos['estado'] == 'lista'
+    assert datos['modo'] == 'aplicados'
 
 
 def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
