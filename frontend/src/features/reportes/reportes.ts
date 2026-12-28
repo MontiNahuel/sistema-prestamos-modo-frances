@@ -1,7 +1,7 @@
 import type { CuotaSocialReporteItem } from '../../types/cuotaSocial';
 import type { CuotaPrestamo, Prestamo } from '../../types/prestamo';
 
-export type TipoReporte = 'caida' | 'ultimo-pago' | 'otorgados' | 'cobranzas' | 'cobranzas-oracle' | 'condiciones' | 'padron' | 'personas-inactivas' | 'revisar-cobrados' | 'proyeccion-cuota-social';
+export type TipoReporte = 'caida' | 'ultimo-pago' | 'otorgados' | 'cobranzas' | 'cobranzas-oracle' | 'condiciones' | 'padron' | 'personas-inactivas' | 'revisar-cobrados' | 'proyeccion-cuota-social' | 'presentaciones';
 export type FiltroCuotaCaida = 'todas' | 'primera' | 'ultima' | 'especifica';
 export type ConceptoCaida = 'PRESTAMO' | 'CUOTA_SOCIAL' | 'PRESTAMO_Y_CUOTA_SOCIAL';
 export const CONCEPTOS_CAIDA: { value: ConceptoCaida; label: string }[] = [
@@ -47,6 +47,7 @@ export const TIPOS_REPORTE: { id: TipoReporte; titulo: string; descripcion: stri
   { id: 'condiciones', titulo: 'Condiciones del préstamo', descripcion: 'Capital, tasas, cuotas, intereses, IVA y costo financiero.' },
   { id: 'personas-inactivas', titulo: 'Personas inactivas', descripcion: 'Personas de la base NUEVA, con las altas más recientes primero.' },
   { id: 'proyeccion-cuota-social', titulo: 'Proyección de cuotas sociales', descripcion: 'Cobranza esperada por paquetes de tipos de préstamo.' },
+  { id: 'presentaciones', titulo: 'Presentaciones · CoopYa SQL', descripcion: 'Archivos generados, importes y detalle por tipo de organismo.' },
 ];
 
 const identificacion: Columna[] = [

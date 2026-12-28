@@ -1,0 +1,92 @@
+"""API del reporte de presentaciones de CoopYa SQL."""
+
+from datetime import date, datetime
+import logging
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel
+import pyodbc
+
+from app.features.auth.controller import obtener_perfil_verificado
+from app.features.presentaciones_reporte.repository import Canal, listar_presentaciones, obtener_detalle
+
+router = APIRouter(
+    prefix="/reportes/presentaciones",
+    tags=["Reportes"],
+    dependencies=[Depends(obtener_perfil_verificado)],
+)
+logger = logging.getLogger(__name__)
+
+NumeroSql = Annotated[int | None, Query(ge=0, le=2147483647)]
+
+
+class Presentacion(BaseModel):
+    canal: Canal
+    nro_archivo: int
+    nombre_archivo: str | None
+    fecha_generacion: datetime | None
+    tipo_exportacion: str | None
+    tipo_importe: str | None
+    registros: int | None
+    importe_centavos: int | None
+
+
+class PaginaPresentaciones(BaseModel):
+    filas: list[Presentacion]
+    hay_siguiente: bool
+
+
+class TipoOrganismoDetalle(BaseModel):
+    tipo_id: int | None
+    nombre: str | None
+    registros: int
+    personas: int
+    importe_centavos: int | None
+
+
+class DetallePresentacion(BaseModel):
+    operador: str | None
+    personas: int
+    tipos_organismo: list[TipoOrganismoDetalle]
+
+
+def error_sql() -> HTTPException:
+    """Registra el fallo sin exponer información de conexión al usuario."""
+    logger.exception("No se pudo consultar el reporte de presentaciones en CoopYa SQL")
+    return HTTPException(503, "No se pudo consultar el reporte en CoopYa SQL.")
+
+
+@router.get("", response_model=PaginaPresentaciones)
+def listar(
+    canal: Canal | None = None,
+    nro_archivo: NumeroSql = None,
+    archivo: Annotated[str | None, Query(max_length=200)] = None,
+    desde: date | None = None,
+    hasta: date | None = None,
+    tipo_organismo_id: NumeroSql = None,
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    limite: Annotated[int, Query(ge=1, le=100)] = 50,
+):
+    """Lista presentaciones generadas en SQL según los filtros aplicados."""
+    if desde and hasta and desde > hasta:
+        raise HTTPException(422, "La fecha desde debe ser anterior o igual a la fecha hasta.")
+    try:
+        filas, hay_siguiente = listar_presentaciones(
+            canal, nro_archivo, archivo, desde, hasta, tipo_organismo_id, offset, limite,
+        )
+    except (pyodbc.Error, RuntimeError):
+        raise error_sql() from None
+    return PaginaPresentaciones(filas=filas, hay_siguiente=hay_siguiente)
+
+
+@router.get("/{canal}/{nro_archivo}", response_model=DetallePresentacion)
+def detalle(canal: Canal, nro_archivo: Annotated[int, Path(ge=0, le=2147483647)]):
+    """Consulta el desglose de una presentación del listado."""
+    try:
+        resultado = obtener_detalle(canal, nro_archivo)
+    except (pyodbc.Error, RuntimeError):
+        raise error_sql() from None
+    if resultado is None:
+        raise HTTPException(404, "No se encontró la presentación.")
+    return resultado

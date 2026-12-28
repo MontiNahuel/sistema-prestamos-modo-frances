@@ -224,8 +224,8 @@ export function descargarListaVersion(idVersion: number, etiqueta: string): Prom
   );
 }
 
-export function listarTiposOrganismo(): Promise<TipoOrganismoItem[]> {
-  return apiClient<TipoOrganismoItem[]>(`${BASE}/tipos-organismo`);
+export function listarTiposOrganismo(signal?: AbortSignal): Promise<TipoOrganismoItem[]> {
+  return apiClient<TipoOrganismoItem[]>(`${BASE}/tipos-organismo`, { signal });
 }
 
 export function buscarPersonasPorFechaAlta(payload: {
