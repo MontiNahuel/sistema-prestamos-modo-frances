@@ -156,8 +156,16 @@ class RevisarCobradosTests(unittest.TestCase):
         self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(100,1,12345)')
         ambiguo = self.query(lista='BNA / BNA - 7')[0]
         self.assertIsNone(ambiguo['fecha_aplicacion'])
-        self.assertEqual(ambiguo['comprobante_afip'], 'no encontrado')
+        self.assertEqual(ambiguo['comprobante_afip'], '12345')
         self.assertEqual(len(self.query()), 3)
+
+    def test_completa_metadatos_desde_el_prestamo(self):
+        self.db.execute('UPDATE mv_prestamos_mora_completa SET documento_nro=NULL, tipotabla=NULL, nomtabla=NULL')
+        self.db.execute('UPDATE mp_presentacionmensual SET idpersona=999')
+        bna = self.query(lista='BNA / BNA - 7')[0]
+        mp = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual((str(bna['dni']), bna['tipo_producto'], bna['plan_producto']), ('11223344', 'Consumo', 'Plan Gold'))
+        self.assertEqual(str(mp['dni']), '11223344')
 
     def test_cuenta_mp_usa_la_presentacion_exacta_si_falta_cbu_en_respuesta(self):
         self.db.execute('UPDATE cobrompdetalle SET bloque1cbu = NULL')
