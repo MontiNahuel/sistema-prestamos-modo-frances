@@ -165,6 +165,22 @@ WITH parametros AS (
     WHERE m.fechamovimiento >= TRUNC(r.fechageneracion)
       AND m.fechamovimiento >= TRUNC(r.fecha_recepcion)
       AND TRUNC(m.fechamovimiento) = TRUNC(c.fecharecepcion)
+), aplicadas AS (
+    SELECT /*+ materialize */ a.*
+    FROM candidatas a
+    WHERE a.movimientos = 1 AND a.respuestas = 1
+), facturas AS (
+    -- Resolver una vez por detalle contable, incluso si varias respuestas comparten asiento.
+    SELECT /*+ materialize */ fo.idcobro, fo.idcobroreg,
+           CASE COUNT(DISTINCT fo.comprobante_afip)
+               WHEN 1 THEN TO_CHAR(MIN(fo.comprobante_afip))
+               ELSE TO_CHAR(COUNT(DISTINCT fo.comprobante_afip)) || ' comprobantes'
+           END AS comprobante_afip
+    FROM (SELECT DISTINCT id_cobro_contable, id_registro_contable FROM aplicadas) claves
+    JOIN prestaprod.sc_fe_factura_origen fo
+      ON fo.idcobro = claves.id_cobro_contable AND fo.idcobroreg = claves.id_registro_contable
+    WHERE fo.comprobante_afip <> -1
+    GROUP BY fo.idcobro, fo.idcobroreg
 ), impagos_mes AS (
     -- El impago guarda su propio cobro, no el identificador del pago original.
     -- Se busca el movimiento de la misma cuota y se descartan orígenes múltiples,
@@ -184,7 +200,7 @@ WITH parametros AS (
                  AND (od.numerodescuento = di.numerodescuento OR od.numerodescuento IS NULL OR di.numerodescuento IS NULL)
                  AND ROUND(otro.importe, 2) >= ROUND(i.importe, 2)
            ) THEN 1 ELSE 0 END AS atribuible
-    FROM candidatas a
+    FROM aplicadas a
     JOIN prestaprod.prestamocuentacorriente i
       ON i.idprestador = a.idprestador AND i.idprestamo = a.idprestamo AND i.idcuota = a.idcuota
      AND i.idtipomovimiento = 4 AND i.idestadoctacte = 1
@@ -195,7 +211,6 @@ WITH parametros AS (
     JOIN prestaprod.cobrodetalle di ON di.idcobro = i.idcobro AND di.idcobroreg = i.idcobroreg
      AND di.periodohaber = a.periodohaber
      AND (di.numerodescuento = a.numerodescuento OR di.numerodescuento IS NULL OR a.numerodescuento IS NULL)
-    WHERE a.movimientos = 1 AND a.respuestas = 1
 ), reversiones_por_pago AS (
     SELECT id_pago, COUNT(*) AS reversiones_mes,
            MIN(fechamovimiento) AS primera_reversion_mes,
@@ -226,19 +241,11 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
             CASE WHEN a.importe_detalle < a.importe_grupo THEN NVL(r.cuota_social, 0)
                  WHEN a.importe_detalle = a.importe_grupo AND a.cuota_social_grupo = 0 THEN 0 END
        END AS cuota_social_verificada,
-       -- La factura de cobro por ente se vincula al detalle contable confirmado.
-       (SELECT CASE COUNT(DISTINCT fo.comprobante_afip)
-                   WHEN 0 THEN 'no encontrado'
-                   WHEN 1 THEN TO_CHAR(MIN(fo.comprobante_afip))
-                   ELSE TO_CHAR(COUNT(DISTINCT fo.comprobante_afip)) || ' comprobantes'
-               END
-          FROM prestaprod.sc_fe_factura_origen fo
-         WHERE fo.idcobro = a.id_cobro_contable AND fo.idcobroreg = a.id_registro_contable
-           AND fo.comprobante_afip <> -1) AS comprobante_afip
+       NVL(f.comprobante_afip, 'no encontrado') AS comprobante_afip
 FROM reporte r
-LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
+LEFT JOIN aplicadas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo
-    AND a.movimientos = 1 AND a.respuestas = 1
+LEFT JOIN facturas f ON f.idcobro = a.id_cobro_contable AND f.idcobroreg = a.id_registro_contable
 LEFT JOIN reversiones_por_pago rv ON rv.id_pago = a.idprestamoctacte
 CROSS JOIN parametros p
 WHERE p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista
