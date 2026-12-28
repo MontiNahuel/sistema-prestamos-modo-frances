@@ -21,6 +21,7 @@ import app.features.auditoria.model
 import app.features.presentaciones_bapro.model
 import app.features.presentaciones_bna.model
 import app.features.empresas.model
+import app.features.imputaciones.model
 import app.features.respuestas_bancarias.model
 
 # this is the Alembic Config object, which provides

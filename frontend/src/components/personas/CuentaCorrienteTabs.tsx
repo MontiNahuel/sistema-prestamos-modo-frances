@@ -8,6 +8,7 @@ import { formatPesos } from '../../utils/formatters';
 import { Badge } from '../common/Badge';
 import {
   clavePrestamoDesglose,
+  describirMovimiento,
   estadoBadgeVariant,
   estadosDisponiblesCuotas,
   filtrarCuotasDesglose
@@ -437,21 +438,28 @@ export const PeriodosTab: React.FC<{ periodos: PeriodoCuentaCorriente[] }> = ({ 
   </div>
 );
 
-export const MovimientosTab: React.FC<{ movimientos: MovimientoCuentaCorriente[] }> = ({ movimientos }) => (
+export const MovimientosTab: React.FC<{
+  movimientos: MovimientoCuentaCorriente[];
+  desglose?: DesgloseCuentaCorriente[];
+}> = ({ movimientos, desglose = [] }) => (
   <div className="flex-1 min-h-0 overflow-auto px-6 pb-4 bg-[#ffffff]">
     <table className="w-full border-collapse text-[0.78rem] text-left [font-variant-numeric:tabular-nums]">
       <thead className={stickyTheadCls}>
         <tr>
           <th className={thCls}>Fecha</th>
+          <th className={thCls}>Haber</th>
           <th className={thCls}>Origen / Banco</th>
           <th className={thCls}>Concepto</th>
+          <th className={thCls}>Respuesta / Motivo</th>
           <th className={`${thCls} text-right`}>Importe</th>
           <th className={`${thCls} text-center`}>Estado</th>
         </tr>
       </thead>
       <tbody>
         {movimientos.length > 0 ? (
-          movimientos.map((m, i) => (
+          movimientos.map((m, i) => {
+            const { haber, banco, concepto, respuesta } = describirMovimiento(m, desglose);
+            return (
             <tr
               key={`${m.id}-${i}`}
               className={`[border-bottom:1px_solid_#f1f5f9] ${
@@ -459,8 +467,10 @@ export const MovimientosTab: React.FC<{ movimientos: MovimientoCuentaCorriente[]
               }`}
             >
               <td className={tdCls}>{m.fechaImpacto ? m.fechaImpacto.substring(0, 10) : '—'}</td>
-              <td className={tdCls}>{m.origen || '—'}</td>
-              <td className={`${tdCls} text-[#475569]`}>{m.concepto}</td>
+              <td className={tdCls}>{haber}</td>
+              <td className={tdCls}>{banco}</td>
+              <td className={`${tdCls} text-[#475569]`}>{concepto}</td>
+              <td className={`${tdCls} text-[#475569] max-w-[420px]`}>{respuesta}</td>
               <td className={`${tdCls} text-right font-semibold text-[#0f172a]`}>
                 {formatPesos(m.montoPesos)}
               </td>
@@ -468,10 +478,11 @@ export const MovimientosTab: React.FC<{ movimientos: MovimientoCuentaCorriente[]
                 <Badge variant={estadoBadgeVariant(m.estado)}>{m.estado}</Badge>
               </td>
             </tr>
-          ))
+            );
+          })
         ) : (
           <tr>
-            <td colSpan={5} className="p-8 text-center text-[#94a3b8]">Sin movimientos de cobro registrados aún.</td>
+            <td colSpan={7} className="p-8 text-center text-[#94a3b8]">Sin movimientos de cobro registrados aún.</td>
           </tr>
         )}
       </tbody>

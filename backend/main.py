@@ -16,6 +16,7 @@ import app.features.presentaciones_bapro.model
 import app.features.presentaciones_bna.model
 import app.features.empresas.model
 import app.features.respuestas_bancarias.model
+import app.features.imputaciones.model
 from app.services.seed_service import seed_motores_y_lineas
 
 

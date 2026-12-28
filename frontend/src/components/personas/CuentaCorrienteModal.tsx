@@ -26,10 +26,14 @@ interface CuentaCorrienteModalProps {
   isOpen: boolean;
   onClose: () => void;
   cc: CuentaCorrienteResumen | null;
+  tabInicial?: 'prestamos' | 'movimientos';
 }
 
-const CuentaCorrienteModalBody: React.FC<{ cc: CuentaCorrienteResumen }> = ({ cc }) => {
-  const [tab, setTab] = useState<CuentaCorrienteTabId>('prestamos');
+const CuentaCorrienteModalBody: React.FC<{
+  cc: CuentaCorrienteResumen;
+  tabInicial: CuentaCorrienteTabId;
+}> = ({ cc, tabInicial }) => {
+  const [tab, setTab] = useState<CuentaCorrienteTabId>(tabInicial);
 
   const t = cc.totales;
   const p = cc.persona;
@@ -162,7 +166,7 @@ const CuentaCorrienteModalBody: React.FC<{ cc: CuentaCorrienteResumen }> = ({ cc
       {tab === 'cuota_social' && <CuotasSocialesTab cuotas={cuotasSociales} />}
       {tab === 'central' && <DesgloseCentralTab cuotas={cuotasCentral} />}
       {tab === 'meses' && <PeriodosTab periodos={cc.periodos || []} />}
-      {tab === 'movimientos' && <MovimientosTab movimientos={cc.movimientos || []} />}
+      {tab === 'movimientos' && <MovimientosTab movimientos={cc.movimientos || []} desglose={cc.desglose} />}
     </>
   );
 };
@@ -170,7 +174,8 @@ const CuentaCorrienteModalBody: React.FC<{ cc: CuentaCorrienteResumen }> = ({ cc
 export const CuentaCorrienteModal: React.FC<CuentaCorrienteModalProps> = ({
   isOpen,
   onClose,
-  cc
+  cc,
+  tabInicial = 'prestamos'
 }) => {
   if (!isOpen || !cc) return null;
 
@@ -182,7 +187,7 @@ export const CuentaCorrienteModal: React.FC<CuentaCorrienteModalProps> = ({
       maxWidth="1440px"
       layout="workspace"
     >
-      <CuentaCorrienteModalBody key={cc.persona?.id ?? 'cc'} cc={cc} />
+      <CuentaCorrienteModalBody key={cc.persona?.id ?? 'cc'} cc={cc} tabInicial={tabInicial} />
     </Modal>
   );
 };

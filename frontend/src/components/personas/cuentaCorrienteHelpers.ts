@@ -1,4 +1,4 @@
-import type { DesgloseCuentaCorriente } from '../../types/persona';
+import type { DesgloseCuentaCorriente, MovimientoCuentaCorriente } from '../../types/persona';
 
 export function estadoBadgeVariant(
   estado: string
@@ -41,6 +41,21 @@ export function particionarDesglose(
     ? desgloseCentral
     : todos.filter((d) => !esEspejoFrancesLegacy(d));
   return { cuotasPrestamos, cuotasCentral };
+}
+
+/** Completa un movimiento con lo que CoopYa informa en otros campos o en el desglose de cuotas. */
+export function describirMovimiento(m: MovimientoCuentaCorriente, desglose: DesgloseCuentaCorriente[]) {
+  const haberes = new Set(
+    desglose.filter((d) => d.idMovimiento != null && String(d.idMovimiento) === String(m.id))
+      .map((d) => d.periodoObligacion?.slice(0, 7))
+      .filter(Boolean)
+  );
+  return {
+    haber: [...haberes].join(', ') || m.periodoCubierto?.slice(0, 7) || '—',
+    banco: m.origen || m.banco || '—',
+    concepto: m.concepto || (m.tipoImporte === 'CuotaSocial' ? 'CUOTA_SOCIAL' : m.tipoImporte) || '—',
+    respuesta: m.motivo || [m.resultado, m.resultadoDescripcion].filter(Boolean).join(' · ') || m.explicacion || '—'
+  };
 }
 
 export interface FiltrosCuotaDesglose {

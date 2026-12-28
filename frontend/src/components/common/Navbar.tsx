@@ -1,6 +1,7 @@
 import React from 'react';
 import { apiClient } from '../../services/api/client';
 import {
+  CheckCircleIcon,
   UsersIcon,
   CalculatorIcon,
   SlidersIcon,
@@ -23,6 +24,7 @@ export type TabKey =
   | 'reportes'
   | 'reportes_extra'
   | 'reportes_monolito'
+  | 'imputacion'
   | 'auditoria';
 
 interface NavbarProps {
@@ -87,7 +89,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       key: 'reportes_monolito',
       label: 'Reportes Complementarios del Monolito',
       icon: <FileTextIcon size={17} />
-    }
+    },
+    { key: 'imputacion', label: 'Imputación', icon: <CheckCircleIcon size={17} /> }
   ];
 
   const renderDropdown = (

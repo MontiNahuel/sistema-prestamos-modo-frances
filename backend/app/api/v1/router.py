@@ -16,6 +16,8 @@ from app.features.revisar_cobrados.controller import router as revisar_cobrados_
 from app.features.cuotas_sociales.proyeccion import router as proyeccion_cuota_social_router
 from app.features.filtros_masivos.controller import router as filtros_masivos_router
 from app.features.presentaciones_reporte.controller import router as presentaciones_reporte_router
+from app.features.imputaciones.controller import router as imputaciones_router
+from app.features.imputaciones.historial_controller import router as historial_imputaciones_router
 
 router = APIRouter()
 
@@ -36,3 +38,5 @@ router.include_router(revisar_cobrados_router)
 router.include_router(proyeccion_cuota_social_router)
 router.include_router(filtros_masivos_router)
 router.include_router(presentaciones_reporte_router)
+router.include_router(imputaciones_router)
+router.include_router(historial_imputaciones_router)

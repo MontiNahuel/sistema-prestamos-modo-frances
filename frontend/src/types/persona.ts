@@ -48,6 +48,13 @@ export interface MovimientoCuentaCorriente {
   montoPesos: number;
   estado: string;
   explicacion?: string;
+  /** Datos que agrega CoopYa en los movimientos del sistema central. */
+  banco?: string;
+  tipoImporte?: string;
+  resultado?: string;
+  resultadoDescripcion?: string;
+  motivo?: string | null;
+  periodoCubierto?: string | null;
 }
 
 export interface DesgloseCuentaCorriente {
