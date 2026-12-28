@@ -33,6 +33,7 @@ class RevisarCobradosTests(unittest.TestCase):
           CREATE TABLE cobromp(idcobromp,actuafec,idestadocobromp);
           CREATE TABLE cobro(idcobro,idtipocobro,idcanal,idtipoprestamo,fecharecepcion);
           CREATE TABLE cobrodetalle(idcobro,idcobroreg,periodohaber,importe,idprestador,idprestamo,idestadocobro,fechaultact,numerodescuento);
+          CREATE TABLE sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip);
           CREATE TABLE prestamocuentacorriente(idprestamoctacte,idcobro,idcobroreg,idprestador,idprestamo,idcuota,idtipomovimiento,fechamovimiento,importe,idestadoctacte,ajuste);
           CREATE TABLE bna_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,estado,importe_cs);
           CREATE TABLE mp_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,descripcion,importecs,idpresentacionmensualenvreg,idnumerodescuento,importe_ajust,idpersona);
@@ -88,6 +89,22 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertAlmostEqual(sum(r['importe_cobrado'] for r in rows), 105.90)
         self.assertEqual(len({(r['fuente_cobro'], r['id_cobro'], r['id_registro']) for r in rows}), 3)
 
+    def test_facturas_vinculadas_al_cobro_contable_sin_duplicar_filas(self):
+        self.db.executescript('''
+            INSERT INTO sc_fe_factura_origen VALUES
+                (100,1,12345),(100,1,12345),(100,1,-1),
+                (101,1,-1),(101,1,NULL),(101,2,99999),(4,1,88888);
+        ''')
+        filas = {r['lista_cobro']: r['comprobante_afip'] for r in self.query()}
+        self.assertEqual(filas, {
+            'BNA / BNA - 7': '12345',
+            'BNA / BNA - 8': 'no encontrado',
+            'MP / BAPRO - 7': 'no encontrado',
+        })
+        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(101,1,12346),(101,1,12347)')
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['comprobante_afip'], '2 comprobantes')
+        self.assertEqual(len(self.query()), 3)
+
     def test_limite_inclusivo_y_listas_sin_colision_de_bancos(self):
         rows = self.query(lista='BNA / BNA - 7')
         self.assertEqual(len(rows), 1)
@@ -136,7 +153,10 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['fecha_aplicacion'])
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['cuota_social_verificada'])
         self.db.execute('INSERT INTO prestamocuentacorriente VALUES(13,100,1,66,101,1,2,10.95,69.25,1,1)')
-        self.assertIsNone(self.query(lista='BNA / BNA - 7')[0]['fecha_aplicacion'])
+        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(100,1,12345)')
+        ambiguo = self.query(lista='BNA / BNA - 7')[0]
+        self.assertIsNone(ambiguo['fecha_aplicacion'])
+        self.assertEqual(ambiguo['comprobante_afip'], 'no encontrado')
         self.assertEqual(len(self.query()), 3)
 
     def test_cuenta_mp_usa_la_presentacion_exacta_si_falta_cbu_en_respuesta(self):

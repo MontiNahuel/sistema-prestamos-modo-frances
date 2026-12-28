@@ -48,13 +48,14 @@ def esperar(http, url):
 
 def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Decimal('75.27'),
          importe_movimiento=Decimal('75.27'), estado_lote=2, registro=3, reversiones=(0, None, None, None, 0),
-         prestador=66, cuota_social=None):
+         prestador=66, cuota_social=None, comprobante='no encontrado'):
     return (
         'BNA', 'BNA', lista, 1, importe, 2, registro, 4, 5, '202610', datetime(2026, 11, 3), 'BAPRO',
         datetime(2026, 11, 4, 12, 30) if movimiento else None,
         '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
         movimiento, importe_movimiento, estado_lote, *reversiones, prestador, cuota_social,
+        *((comprobante,) if comprobante is not None else ()),
     )
 
 
@@ -66,7 +67,7 @@ def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monke
         assert params['movimiento_hasta'] == datetime(2026, 11, 4)
         assert 'JOIN prestaprod.prestamocuotas pc' in sql
         assert 'm.fechamovimiento >= :movimiento_desde' in sql
-        cobro = fila(Decimal('75.27'))
+        cobro = fila(Decimal('75.27'), comprobante=None)
         contable = (
             *cobro[:11], None, *cobro[12:], 'COBRO MANUAL',
             Decimal('54.28'), Decimal('16.00'), Decimal('4.99'), None, None,
@@ -102,7 +103,7 @@ def test_aplicados_por_movimiento_no_filtra_generacion_ni_carga_pendientes(monke
 
 
 def test_liquidacion_filtra_haber_del_lote_y_totaliza_las_filas_del_excel(monkeypatch):
-    cobro = fila(Decimal('75.27'))
+    cobro = fila(Decimal('75.27'), comprobante=None)
     metadata = ('COBRO ENTE', 50, 20, Decimal('5.27'), None, None)
     base = ('Prestador de prueba', '202508', Decimal('100'))
     propia = (*cobro, *metadata, *base, 'NINGUNA', 'NO VENDIDO', 'Prueba', 'Socio')
@@ -185,7 +186,7 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert params['tipo_prestamo'] == "Tipo ' especial"
         assert "Tipo ' especial" not in sql
         assert 'mv_prestamos_mora_completa' in sql.lower()
-        lotes = iter([[fila(Decimal('100.27'))] * 50 + [fila(Decimal('12.51'), 'Otra lista')], []])
+        lotes = iter([[fila(Decimal('100.27'), comprobante='12345')] * 50 + [fila(Decimal('12.51'), 'Otra lista')], []])
         yield SimpleNamespace(fetchmany=lambda size: next(lotes))
     monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
     http = client()
@@ -205,11 +206,13 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     assert resultado['filas'][0]['tipo_producto'] == 'CONSUMO'
     assert resultado['filas'][0]['plan_producto'] == 'Plan Gold'
     assert resultado['filas'][0]['importe_aplicado_centavos'] == 7527
+    assert resultado['filas'][0]['comprobante_afip'] == '12345'
     assert resultado['registros'] == 51
     assert resultado['cobrado'] == 502601
     assert len(resultado['listas']) == 2
     assert len(http.get(ruta, params={'pagina': 2}).json()['filas']) == 1
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['cobrado'] == 1251
+    assert http.get(ruta, params={'lista': 'Otra lista'}).json()['filas'][0]['comprobante_afip'] == 'no encontrado'
     assert client(operador=8).get(ruta).status_code == 404
 
     monkeypatch.setattr(historico, 'FILAS_EXCEL', 50)
@@ -224,6 +227,8 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert b'00112233' in detalle_excel
         assert b'r="A2" t="inlineStr"' in detalle_excel
         assert b'r="B2" t="inlineStr"' in detalle_excel
+        assert b'Comprobante AFIP' in detalle_excel and b'>12345<' in detalle_excel
+        assert b'>no encontrado<' in libro.read('xl/worksheets/sheet4.xml')
 
     filtro = http.post(URL, json={
         'fecha_desde': '2026-11-03', 'fecha_hasta': '2026-11-05',

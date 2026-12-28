@@ -144,6 +144,7 @@ WITH parametros AS (
     -- Sin enlace directo de respuesta a asiento, sólo se conservan coincidencias unívocas.
     SELECT r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo, r.cantidad, r.importe_grupo,
            r.registros_desglosables, r.cuota_social AS cuota_social_grupo, d.importe AS importe_detalle,
+           d.idcobro AS id_cobro_contable, d.idcobroreg AS id_registro_contable,
            m.idprestamoctacte, m.fechamovimiento, m.importe AS importe_aplicado,
            m.idprestador, m.idprestamo, m.idcuota, d.periodohaber, d.numerodescuento,
            CASE WHEN TRUNC(d.fechaultact) = TRUNC(m.fechamovimiento)
@@ -224,7 +225,16 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        CASE WHEN a.registros_desglosables = a.cantidad THEN
             CASE WHEN a.importe_detalle < a.importe_grupo THEN NVL(r.cuota_social, 0)
                  WHEN a.importe_detalle = a.importe_grupo AND a.cuota_social_grupo = 0 THEN 0 END
-       END AS cuota_social_verificada
+       END AS cuota_social_verificada,
+       -- La factura de cobro por ente se vincula al detalle contable confirmado.
+       (SELECT CASE COUNT(DISTINCT fo.comprobante_afip)
+                   WHEN 0 THEN 'no encontrado'
+                   WHEN 1 THEN TO_CHAR(MIN(fo.comprobante_afip))
+                   ELSE TO_CHAR(COUNT(DISTINCT fo.comprobante_afip)) || ' comprobantes'
+               END
+          FROM prestaprod.sc_fe_factura_origen fo
+         WHERE fo.idcobro = a.id_cobro_contable AND fo.idcobroreg = a.id_registro_contable
+           AND fo.comprobante_afip <> -1) AS comprobante_afip
 FROM reporte r
 LEFT JOIN candidatas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo

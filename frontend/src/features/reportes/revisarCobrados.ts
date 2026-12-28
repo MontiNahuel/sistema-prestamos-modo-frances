@@ -23,6 +23,7 @@ export interface Cobrado {
   id_cobro: number;
   id_registro: number;
   idprestamo: number;
+  comprobante_afip?: string | null;
   idcuota: number;
   periodohaber: string;
   fechageneracion: string;
@@ -70,6 +71,7 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'fecha_movimiento', titulo: 'Fecha de movimiento', tipo: 'fecha-hora' },
       { key: 'importe_cobrado_centavos', titulo: 'Monto cobrado', tipo: 'dinero' },
       { key: 'idprestamo', titulo: 'ID préstamo', tipo: 'numero' },
+      { key: 'comprobante_afip', titulo: 'Comprobante AFIP' },
       { key: 'tipo_producto', titulo: 'Tipo de producto' },
       { key: 'plan_producto', titulo: 'Plan del producto' },
       { key: 'importe_aplicado_centavos', titulo: 'Monto aplicado', tipo: 'dinero' },

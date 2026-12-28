@@ -521,6 +521,7 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
                       {sinAtribuir > 0 && <p>Impagos sin atribuir · {sinAtribuir}</p>}
                     </td>;
                   }
+                  if (c.key === 'comprobante_afip') return <td key={c.key}>{f.comprobante_afip ?? 'no encontrado'}</td>;
                   const valor = f[c.key as keyof Cobrado];
                   let contenido = valor == null || valor === '' ? 'No disponible' : String(valor);
                   if (valor != null && valor !== '') {

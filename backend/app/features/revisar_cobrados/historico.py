@@ -122,21 +122,23 @@ def obtener(id_consulta: str, operador_id: int) -> Consulta:
         return consulta
 
 
-def _convertir(fila, incluye_cuota_social):
+def _convertir(fila, consulta: Consulta):
     (origen, banco, lista, id_lista, importe, id_cobro, id_registro, prestamo, cuota,
      periodo, generacion, tipo, aplicacion, cuenta, producto, plan, importe_aplicado, dni, movimiento,
      id_movimiento, importe_movimiento, estado_lote, reversiones_mes, primera_reversion, ultima_reversion,
-     importe_revertido, reversiones_sin_atribuir, idprestador, cuota_social, *contable) = fila
+     importe_revertido, reversiones_sin_atribuir, idprestador, cuota_social, *adicionales) = fila
     if importe is None:
         raise ValueError('Oracle devolvió un cobro sin importe')
     cobrado = _centavos(importe)
     cuota_social_centavos = _centavos(cuota_social) if cuota_social is not None else None
-    if not incluye_cuota_social and cuota_social_centavos is not None:
+    if not consulta.incluye_cuota_social and cuota_social_centavos is not None:
         cobrado -= cuota_social_centavos
-    if contable:
+    if consulta.contable:
         (tipo_cobro, capital, interes, iva, ajuste, recargo,
-         prestador, periodo_lote, importe_cuota, tipo_operacion, propietario, apellido, nombre) = contable
+         prestador, periodo_lote, importe_cuota, tipo_operacion, propietario, apellido, nombre) = adicionales
+        comprobante_afip = None
     else:
+        comprobante_afip, = adicionales
         tipo_cobro = capital = interes = iva = ajuste = recargo = None
         prestador = periodo_lote = importe_cuota = tipo_operacion = propietario = apellido = nombre = None
     return (
@@ -151,7 +153,7 @@ def _convertir(fila, incluye_cuota_social):
         idprestador, cuota_social_centavos, tipo_cobro,
         *(_centavos(x) if x is not None else None for x in (capital, interes, iva, ajuste, recargo)),
         prestador, periodo_lote, _centavos(importe_cuota) if importe_cuota is not None else None,
-        tipo_operacion, propietario, apellido, nombre,
+        tipo_operacion, propietario, apellido, nombre, comprobante_afip,
     )
 
 
@@ -185,7 +187,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     capital_centavos INTEGER, interes_centavos INTEGER, iva_centavos INTEGER,
                     ajuste_centavos INTEGER, recargo_centavos INTEGER,
                     prestador TEXT, periodo_lote TEXT, importe_cuota_centavos INTEGER,
-                    tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT
+                    tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT, comprobante_afip TEXT
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -194,8 +196,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 42) + ')',
-                        (_convertir(fila, consulta.incluye_cuota_social) for fila in lote),
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 43) + ')',
+                        (_convertir(fila, consulta) for fila in lote),
                     )
             _verificar_vigencia(consulta)
             # Liquidación suma las filas del informe. La conciliación cuenta cada asiento una vez.
@@ -416,6 +418,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('importe_revertido_mes_centavos', 'Revertido verificable del asiento'),
         ('reversiones_sin_atribuir', 'Impagos sin atribuir al asiento'),
         ('cuota_social_centavos', 'Cuota social verificada'),
+        ('comprobante_afip', 'Comprobante AFIP'),
     )
     if consulta.contable:
         columnas = (
