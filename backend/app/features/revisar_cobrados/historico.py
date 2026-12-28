@@ -248,6 +248,13 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     ON cr.lista = d.lista_cobro
                 GROUP BY d.lista_cobro;
                 CREATE UNIQUE INDEX ix_listas ON listas(lista);
+                CREATE TABLE facturacion_por_lista AS
+                SELECT lista_cobro AS lista, CASE WHEN reversiones_mes > 0 THEN 1 ELSE 0 END AS con_reversion,
+                       CASE WHEN comprobante_afip <> 'no encontrado' THEN 1 ELSE 0 END AS con_comprobante,
+                       COUNT(*) AS registros, SUM(importe_cobrado_centavos) AS cobrado
+                FROM detalle
+                WHERE comprobante_afip IS NOT NULL
+                GROUP BY lista, con_reversion, con_comprobante;
                 CREATE TABLE detalle_pendiente (
                     lista TEXT NOT NULL, periodohaber TEXT, fechageneracion TEXT NOT NULL,
                     id_registro INTEGER, idprestamo INTEGER, idcuota INTEGER, tipo_prestamo TEXT,
@@ -363,6 +370,14 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             **dict(resumen), 'registros_detalle': resumen[columna_detalle], 'cuotas_revertidas': cuotas_revertidas,
             'filas_pendientes': [dict(f) for f in filas_pendientes],
         }
+        if not consulta.contable:
+            respuesta['facturacion'] = [dict(grupo) for grupo in db.execute(
+                '''SELECT con_comprobante, SUM(registros) AS registros, SUM(cobrado) AS cobrado
+                   FROM facturacion_por_lista
+                   WHERE (? IS NULL OR lista = ?) AND (? = 0 OR con_reversion = 1)
+                   GROUP BY con_comprobante''',
+                (lista or None, lista or None, int(bool(consulta.filtros.get('solo_reversiones')))),
+            )]
         if incluir_listas:
             respuesta['listas'] = [dict(f) for f in db.execute('SELECT * FROM listas ORDER BY lista')]
             respuesta['pendientes'] = [dict(f) for f in db.execute('SELECT * FROM pendientes ORDER BY fechageneracion, lista')]

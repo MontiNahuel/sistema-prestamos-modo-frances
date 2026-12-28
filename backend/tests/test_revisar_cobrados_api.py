@@ -210,9 +210,17 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     assert resultado['registros'] == 51
     assert resultado['cobrado'] == 502601
     assert len(resultado['listas']) == 2
-    assert len(http.get(ruta, params={'pagina': 2}).json()['filas']) == 1
+    segunda_pagina = http.get(ruta, params={'pagina': 2}).json()
+    assert len(segunda_pagina['filas']) == 1
+    assert resultado['facturacion'] == segunda_pagina['facturacion'] == [
+        {'con_comprobante': 0, 'registros': 1, 'cobrado': 1251},
+        {'con_comprobante': 1, 'registros': 50, 'cobrado': 501350},
+    ]
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['cobrado'] == 1251
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['filas'][0]['comprobante_afip'] == 'no encontrado'
+    assert http.get(ruta, params={'lista': 'Otra lista'}).json()['facturacion'] == [
+        {'con_comprobante': 0, 'registros': 1, 'cobrado': 1251},
+    ]
     assert client(operador=8).get(ruta).status_code == 404
 
     monkeypatch.setattr(historico, 'FILAS_EXCEL', 50)
@@ -237,6 +245,7 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     filtrado = esperar(http, f"{URL}/consultas/{filtro.json()['id']}").json()
     assert filtrado['registros_detalle'] == 0
     assert filtrado['filas'] == []
+    assert filtrado['facturacion'] == []
     assert filtrado['registros'] == 51
 
 

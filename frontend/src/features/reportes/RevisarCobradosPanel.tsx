@@ -87,6 +87,39 @@ interface DatosCobrados {
   listas?: ResumenLista[];
   pendientes?: ListaPendiente[];
   filas_pendientes?: RegistroPendiente[];
+  facturacion?: { con_comprobante: 0 | 1; registros: number; cobrado: number }[];
+}
+
+function ResumenFacturacion({ grupos }: { grupos: NonNullable<DatosCobrados['facturacion']> }) {
+  const conComprobante = grupos.find(grupo => grupo.con_comprobante === 1);
+  const sinComprobante = grupos.find(grupo => grupo.con_comprobante === 0);
+  const total = (conComprobante?.registros ?? 0) + (sinComprobante?.registros ?? 0);
+  const filas = [
+    { titulo: 'Con comprobante vinculado', registros: conComprobante?.registros ?? 0, cobrado: conComprobante?.cobrado ?? 0 },
+    { titulo: 'Comprobante no encontrado', registros: sinComprobante?.registros ?? 0, cobrado: sinComprobante?.cobrado ?? 0 },
+  ];
+  return <section className="reportes-resultado mt-5" aria-label="Resumen de facturación">
+    <div className="reportes-barra">
+      <h3>Resumen de facturación</h3>
+      <span className="text-sm text-slate-600">{total.toLocaleString('es-AR')} registros en el detalle filtrado</span>
+    </div>
+    <div className="reportes-tabla" tabIndex={0}>
+      <table>
+        <thead><tr>
+          <th scope="col">Estado del comprobante AFIP</th>
+          <th scope="col">Registros</th>
+          <th scope="col">% del total</th>
+          <th scope="col">Importe cobrado</th>
+        </tr></thead>
+        <tbody>{filas.map(fila => <tr key={fila.titulo}>
+          <td>{fila.titulo}</td>
+          <td>{fila.registros.toLocaleString('es-AR')}</td>
+          <td>{total ? (fila.registros / total).toLocaleString('es-AR', { style: 'percent', maximumFractionDigits: 1 }) : '—'}</td>
+          <td>{formatMoney(fila.cobrado)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </section>;
 }
 
 async function esperarResultado<T extends { estado: string }>(url: string, signal: AbortSignal): Promise<T> {
@@ -573,6 +606,7 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
           {paginasListas > 1 && <Paginacion pagina={paginaListas} paginas={paginasListas} cambiar={setPaginaListas} />}
         </aside>}
       </div>
+      {!porMovimiento && resultado.facturacion && <ResumenFacturacion grupos={resultado.facturacion} />}
       {!porMovimiento && <aside className="reportes-notas"><h4>Criterios de la consulta</h4><ul>{notas.map(n => <li key={n}>{n}</li>)}</ul></aside>}
     </>}
   </>;
