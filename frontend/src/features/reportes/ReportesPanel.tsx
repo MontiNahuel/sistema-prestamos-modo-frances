@@ -28,6 +28,7 @@ import { PadronGestion } from './PadronGestion';
 import './reportes.css';
 import { RevisarCobradosPanel } from './RevisarCobradosPanel';
 import { ProyeccionCuotaSocialPanel } from './ProyeccionCuotaSocialPanel';
+import { PresentacionesReportePanel } from './PresentacionesReportePanel';
 
 function mostrar(valor: Valor | undefined, columna: Columna): string {
   if (valor === null || valor === undefined)
@@ -147,6 +148,7 @@ export function ReportesPanel({
     numeroCuota: '',
     todoPeriodo: true
   });
+  const [periodoOracle, setPeriodoOracle] = useState({ desde: '', hasta: '' });
   const [filtrosInactivas, setFiltrosInactivas] = useState(FILTROS_PERSONAS_INACTIVAS_VACIOS);
   const filtrosIniciales = useRef(filtros);
   const [resultado, setResultado] = useState<{
@@ -167,7 +169,10 @@ export function ReportesPanel({
     useState<Prestamo | null>(null);
   const [cargandoDetalle, setCargandoDetalle] = useState<string | null>(null);
 
-  function cambiar(cambios: Partial<FiltrosReporte>) {
+  function cambiar(cambios: Partial<FiltrosReporte>, usarFechasOracle = false) {
+    if (cambios.tipo === 'cobranzas-oracle') {
+      setPeriodoOracle(usarFechasOracle ? { desde: filtros.desde, hasta: filtros.hasta } : { desde: '', hasta: '' });
+    }
     peticion.current?.abort();
     peticion.current = null;
     peticionDetalle.current?.abort();
@@ -360,7 +365,7 @@ export function ReportesPanel({
   const conceptoCaida = filtros.conceptoCaida ?? 'PRESTAMO';
   const esSoloCuotaSocialCaida = filtros.tipo === 'caida' && conceptoCaida === 'CUOTA_SOCIAL';
   const paginas = Math.max(1, Math.ceil((reporte?.filas.length ?? 0) / 50));
-  if (filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'cobranzas-oracle' || filtros.tipo === 'proyeccion-cuota-social') return (
+  if (filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'cobranzas-oracle' || filtros.tipo === 'proyeccion-cuota-social' || filtros.tipo === 'presentaciones') return (
     <section className="reportes" aria-labelledby="reportes-titulo">
       <h2 id="reportes-titulo">Reportes de seguimiento y control</h2>
       <label className="reportes-selector">Tipo de reporte
@@ -368,10 +373,13 @@ export function ReportesPanel({
           {TIPOS_REPORTE.map((t, i) => <option key={t.id} value={t.id}>{`${String(i + 1).padStart(2, '0')} · ${t.titulo}`}</option>)}
         </select>
       </label>
-      {filtros.tipo === 'proyeccion-cuota-social' ? <ProyeccionCuotaSocialPanel /> : (
+      {filtros.tipo === 'presentaciones' && <PresentacionesReportePanel />}
+      {filtros.tipo === 'proyeccion-cuota-social' && <ProyeccionCuotaSocialPanel />}
+      {(filtros.tipo === 'revisar-cobrados' || filtros.tipo === 'cobranzas-oracle') && (
         <RevisarCobradosPanel
           key={filtros.tipo}
-          periodoMovimiento={filtros.tipo === 'cobranzas-oracle' ? { desde: filtros.desde, hasta: filtros.hasta } : undefined}
+          periodoMovimiento={filtros.tipo === 'cobranzas-oracle' ? periodoOracle : undefined}
+          abrirCobranzaAplicada={() => cambiar({ tipo: 'cobranzas-oracle' })}
         />
       )}
     </section>
@@ -665,7 +673,7 @@ export function ReportesPanel({
       {filtros.tipo === 'cobranzas' && (
         <p className="reportes-ayuda">
           Estás consultando el Sistema Francés.{' '}
-          <button type="button" className="underline text-blue-700" onClick={() => cambiar({ tipo: 'cobranzas-oracle' })}>
+          <button type="button" className="underline text-blue-700" onClick={() => cambiar({ tipo: 'cobranzas-oracle' }, true)}>
             Consultar aplicados en Oracle con estas fechas
           </button>
         </p>

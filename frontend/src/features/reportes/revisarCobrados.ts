@@ -1,6 +1,13 @@
 import type { Reporte } from './reportes';
 
 export interface Cobrado {
+  prestador?: string | null;
+  periodo_lote?: string | null;
+  importe_cuota_centavos?: number | null;
+  propietario?: string | null;
+  tipo_operacion?: string | null;
+  nombre?: string | null;
+  apellido?: string | null;
   tipo_cobro?: string | null;
   capital_centavos?: number | null;
   interes_centavos?: number | null;
@@ -100,7 +107,7 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       'Desde y Hasta filtran la generación de la presentación. Las fechas de aplicación y de movimiento se muestran en columnas separadas cuando están disponibles.',
       'Al excluir cuota social se descuenta del cobrado el componente que se pudo verificar en Oracle.',
       'El total aplicado suma cada asiento verificable una sola vez.',
-      'El neto resta los impagos atribuibles registrados en el mismo mes calendario del asiento. Si la cuota tiene varios pagos posibles, la reversión queda por revisar.',
+      'Si la cuota tiene varios pagos posibles, la reversión queda por revisar.',
       'Detalle y resumen corresponden a la misma consulta y lista seleccionada. Excel incluye todo el resultado, no sólo la página visible.',
     ],
     advertencias: [],

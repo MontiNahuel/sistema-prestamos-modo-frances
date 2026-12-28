@@ -15,6 +15,7 @@ from app.features.reportes_extra.controller import router as reportes_extra_rout
 from app.features.revisar_cobrados.controller import router as revisar_cobrados_router
 from app.features.cuotas_sociales.proyeccion import router as proyeccion_cuota_social_router
 from app.features.filtros_masivos.controller import router as filtros_masivos_router
+from app.features.presentaciones_reporte.controller import router as presentaciones_reporte_router
 
 router = APIRouter()
 
@@ -34,3 +35,4 @@ router.include_router(reportes_extra_router)
 router.include_router(revisar_cobrados_router)
 router.include_router(proyeccion_cuota_social_router)
 router.include_router(filtros_masivos_router)
+router.include_router(presentaciones_reporte_router)
