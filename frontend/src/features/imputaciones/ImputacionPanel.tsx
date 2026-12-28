@@ -27,9 +27,11 @@ function mensajeError(error: unknown): string {
 }
 
 /** Muestra el control de una lista y permite descargarla o imputarla. */
-function DetalleLista({ lista, ocupado, descargar, imputar }: {
+function DetalleLista({ lista, ocupado, completar, setCompletar, descargar, imputar }: {
   lista: ListaImputacion;
   ocupado: boolean;
+  completar: boolean;
+  setCompletar: (completar: boolean) => void;
   descargar: () => void;
   imputar: () => void;
 }) {
@@ -46,11 +48,22 @@ function DetalleLista({ lista, ocupado, descargar, imputar }: {
           {lista.motivos.map(motivo => <li key={motivo}>{motivo}</li>)}
         </ul>
       )}
+      {lista.estado === 'INCOMPLETA' && (
+        <label className="my-4 block text-sm font-semibold text-slate-700">Registros sin respuesta del banco
+          <select className="mt-1 block w-full rounded-md border border-solid border-slate-300 bg-white px-3 py-2 font-normal" value={completar ? 'NP' : ''} disabled={ocupado} onChange={e => setCompletar(e.target.value === 'NP')}>
+            <option value="">No enviarlos (carga parcial)</option>
+            <option value="NP">Completarlos como no procesados (NP)</option>
+          </select>
+          <small className="mt-1 block font-normal text-slate-500">
+            {completar ? 'La lista entra entera. CoopYa no permite cambiar después esos registros.' : 'Se envía sólo lo que respondió el banco. Si CoopYa no acepta cargas parciales, la rechaza sin cambiar nada.'}
+          </small>
+        </label>
+      )}
       <div className="my-4 flex flex-wrap gap-3">
         <button type="button" className="reportes-excel" disabled={ocupado} onClick={descargar}>Descargar TXT del banco</button>
         {sePuedeImputar(lista) && (
           <button type="button" className="reportes-primario" disabled={ocupado} onClick={imputar}>
-            {lista.estado === 'LISTA' ? 'Imputar en CoopYa' : 'Imputar lo recibido'}
+            {lista.estado === 'LISTA' ? 'Imputar en CoopYa' : !completar ? 'Imputar lo recibido' : `Completar ${numero.format(lista.sin_respuesta.length)} e imputar`}
           </button>
         )}
       </div>
@@ -86,6 +99,7 @@ export function ImputacionPanel() {
   const [vista, setVista] = useState<Vista>('listas');
   const [seleccion, setSeleccion] = useState<string | null>(null);
   const [avisoCobros, setAvisoCobros] = useState<{ bien: boolean; texto: string } | null>(null);
+  const [completar, setCompletar] = useState(false);
   const [cuenta, setCuenta] = useState<CuentaCorrienteResumen | null>(null);
   const [tarea, setTarea] = useState('');
   const [error, setError] = useState('');
@@ -165,10 +179,10 @@ export function ImputacionPanel() {
 
   /** Confirma e imputa una lista. */
   function imputar(elegido: File, elegida: ListaImputacion, { destino }: AnalisisImputacion) {
-    if (!window.confirm(textoConfirmacion(elegida, destino))) return;
+    if (!window.confirm(textoConfirmacion(elegida, destino, completar))) return;
     void ejecutar(`Imputando la lista ${elegida.numero} en CoopYa. No cierres esta pantalla…`, () => imputarYConsultar(elegido, async () => {
       const respuesta = await apiClient<ResultadoImputacion>(`${base}/imputar`, {
-        method: 'POST', body: formularioImputacion(elegido, { huella: elegida.huella, base: destino.base }),
+        method: 'POST', body: formularioImputacion(elegido, { huella: elegida.huella, base: destino.base, completar }),
       });
       setResultado({ ...respuesta, lista: elegida.numero });
     }));
@@ -305,7 +319,7 @@ export function ImputacionPanel() {
             </div>
           </div>
           {lista ? (
-            <DetalleLista lista={lista} ocupado={ocupado} descargar={() => descargar(archivo, lista.numero_banco)} imputar={() => imputar(archivo, lista, analisis)} />
+            <DetalleLista lista={lista} ocupado={ocupado} completar={completar} setCompletar={setCompletar} descargar={() => descargar(archivo, lista.numero_banco)} imputar={() => imputar(archivo, lista, analisis)} />
           ) : (
             <aside className="reportes-resultado p-5 lg:mt-0" aria-label="Detalle de la lista">
               <h3 className="m-0 text-base">Detalle de la lista</h3>

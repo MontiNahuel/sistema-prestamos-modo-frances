@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiClient, apiFetchRaw } from '../../services/api/client';
 import { formatMoney } from '../../utils/formatters';
-import { ESTADOS_OPERACION, IDENTIFICACION, TIPOS_OPERACION, fechaBanco, fechaHora, mesHaber } from './imputaciones';
+import { ESTADOS_OPERACION, IDENTIFICACION, NO_PROCESADO, TIPOS_OPERACION, fechaBanco, fechaHora, mesHaber } from './imputaciones';
 import type { Operacion, OperacionDetalle } from './imputaciones';
 
 const RUTA = '/api/v1/imputaciones/historial';
@@ -153,7 +153,7 @@ export function HistorialImputaciones() {
                 <tr key={`${m.referencia}-${m.id_persona_banco}-${m.vencimiento}`}>
                   <td>{m.referencia}</td><td>{m.id_persona ?? '—'}</td>
                   <td>{m.identificado_por ? IDENTIFICACION[m.identificado_por] : '—'}</td><td>{m.cbu}</td>
-                  <td>{fechaBanco(m.vencimiento)}</td><td>{m.resultado}</td><td>{mesHaber(m.haber)}</td>
+                  <td>{fechaBanco(m.vencimiento)}</td><td>{m.resultado === NO_PROCESADO ? `${NO_PROCESADO} · agregado por el sistema` : m.resultado}</td><td>{mesHaber(m.haber)}</td>
                   <td>{m.id_movimiento ?? '—'}</td><td>{m.repetido_con || '—'}</td>
                   <td className="reportes-numerico">{formatMoney(m.importe_centavos)}</td>
                 </tr>

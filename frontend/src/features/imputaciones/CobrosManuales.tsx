@@ -35,7 +35,7 @@ export function CobrosManuales({ cobros, ocupado, cobrar, verCuenta }: {
       <div className="reportes-barra">
         <div>
           <h3>Cobros sin presentación en CoopYa</h3>
-          <p>La persona se busca por CBU en CoopYa y, si no está, en la planilla. El pago va a una cuota impaga del mismo importe.</p>
+          <p>La persona se busca por CBU en CoopYa y, si no está, en la planilla. El pago va a una cuota impaga del mismo importe. También aparecen acá los que el banco cobró después de completar su lista.</p>
         </div>
         {elegibles && (
           <button type="button" className="reportes-primario" disabled={ocupado || elegidos.length === 0} onClick={() => cobrar(elegidos)}>

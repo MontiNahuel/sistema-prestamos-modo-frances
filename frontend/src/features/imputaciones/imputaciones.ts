@@ -20,7 +20,7 @@ export interface ListaImputacion {
   cobrado_centavos: number;
   rechazados: number;
   resultados: { codigo: string; descripcion: string; registros: number; importe_centavos: number }[];
-  sin_respuesta: { referencia: string; id_persona: number; cbu: string; importe_centavos: number | null }[];
+  sin_respuesta: { referencia: string; id_persona: number; cbu: string; cbu_valido: boolean; importe_centavos: number | null }[];
   huella: string;
 }
 
@@ -37,7 +37,7 @@ export interface CobroManual {
   cbu: string;
   vencimiento: string;
   importe_centavos: number;
-  identificado_por: 'CBU_COOPYA' | 'PLANILLA' | null;
+  identificado_por: 'LISTA' | 'CBU_COOPYA' | 'PLANILLA' | null;
   id_persona: number | null;
   documento: string;
   nombre: string;
@@ -76,7 +76,7 @@ export interface ResultadoCobros {
 }
 
 export type EstadoOperacion = 'EN_CURSO' | 'APLICADA' | 'RECHAZADA' | 'INCIERTA';
-export type TipoOperacion = 'LISTA' | 'LISTA_INCOMPLETA' | 'COBRO_MANUAL';
+export type TipoOperacion = 'LISTA' | 'LISTA_INCOMPLETA' | 'LISTA_COMPLETADA' | 'COBRO_MANUAL';
 
 export interface Operacion {
   id: number;
@@ -110,11 +110,14 @@ type Etiqueta = { titulo: string; clase: string };
 
 export const ESTADOS_IMPUTACION: Record<EstadoImputacion, Etiqueta & { ayuda: string }> = {
   LISTA: { titulo: 'Lista para imputar', clase: 'reportes-estado-pagada', ayuda: 'El banco respondió todos los registros y coinciden con lo enviado.' },
-  INCOMPLETA: { titulo: 'Incompleta', clase: 'reportes-estado-pendiente', ayuda: 'Todo lo que respondió el banco coincide. Se imputa lo recibido y el resto queda esperando respuesta.' },
+  INCOMPLETA: { titulo: 'Incompleta', clase: 'reportes-estado-pendiente', ayuda: 'Todo lo que respondió el banco coincide. Elegí qué hacer con los registros que no respondió.' },
   NO_COINCIDE: { titulo: 'No coincide', clase: 'reportes-estado-vencida', ayuda: 'Hay diferencias con lo enviado. Revisala antes de hacer cualquier carga.' },
   YA_RESPONDIDA: { titulo: 'Con respuesta cargada', clase: '', ayuda: 'No se puede volver a imputar desde acá.' },
   NO_ESTA: { titulo: 'Sin presentación', clase: '', ayuda: 'CoopYa no tiene dónde imputarla. Sus cobros están en «Cobros manuales».' },
 };
+
+/** Código propio de los registros que el banco no respondió. */
+export const NO_PROCESADO = 'NP';
 
 export const ESTADOS_COBRO: Record<EstadoCobro, Etiqueta> = {
   PARA_IMPUTAR: { titulo: 'Para imputar', clase: 'reportes-estado-pagada' },
@@ -133,7 +136,7 @@ export const ESTADOS_OPERACION: Record<EstadoOperacion, Etiqueta> = {
 };
 
 export const TIPOS_OPERACION: Record<TipoOperacion, string> = {
-  LISTA: 'Lista', LISTA_INCOMPLETA: 'Lista incompleta', COBRO_MANUAL: 'Cobro manual',
+  LISTA: 'Lista', LISTA_INCOMPLETA: 'Lista incompleta', LISTA_COMPLETADA: 'Lista completada con NP', COBRO_MANUAL: 'Cobro manual',
 };
 
 export const IDENTIFICACION: Record<string, string> = {
@@ -219,7 +222,7 @@ export function fechaBanco(valor: string): string {
 
 /** Arma el envío del archivo; el servidor lo vuelve a controlar en cada operación. */
 export function formularioImputacion(archivo: File, datos: {
-  lista?: number; huella?: string; base?: string; claves?: string[]; planilla?: File | null;
+  lista?: number; huella?: string; base?: string; completar?: boolean; claves?: string[]; planilla?: File | null;
 } = {}): FormData {
   const form = new FormData();
   form.append('archivo', archivo);
@@ -227,6 +230,7 @@ export function formularioImputacion(archivo: File, datos: {
   if (datos.lista !== undefined) form.append('lista', String(datos.lista));
   if (datos.huella !== undefined) form.append('huella', datos.huella);
   if (datos.base !== undefined) form.append('base', datos.base);
+  if (datos.completar !== undefined) form.append('completar', String(datos.completar));
   datos.claves?.forEach(clave => form.append('claves', clave));
   return form;
 }
@@ -236,11 +240,14 @@ export function nombreDescarga(lista?: number): string {
 }
 
 /** Resume lo que se va a imputar para confirmarlo. */
-export function textoConfirmacion(lista: ListaImputacion, destino: Destino): string {
+export function textoConfirmacion(lista: ListaImputacion, destino: Destino, completar = false): string {
+  const faltan = lista.sin_respuesta.length;
+  const conCbu = lista.sin_respuesta.filter(r => r.cbu_valido).length;
   return `Vas a imputar la lista ${lista.numero} en CoopYa ${nombreDestino(destino)}.\n\n`
     + `Registros: ${lista.recibidos}\nCobrados: ${lista.cobrados} por ${pesos(lista.cobrado_centavos)}\nRechazados: ${lista.rechazados}\n`
     + (lista.numero !== lista.numero_banco ? `\nEl banco la devolvió con el número ${lista.numero_banco}: se corrige a ${lista.numero}.\n` : '')
-    + (lista.sin_respuesta.length ? `\nEnviados sin respuesta del banco: ${numero.format(lista.sin_respuesta.length)}. No se modifican.\n` : '')
+    + (faltan ? `\nSin respuesta del banco: ${numero.format(faltan)}. ${completar ? `Se completan como no procesados (${NO_PROCESADO})` : 'No se envían'}.\n` : '')
+    + (completar && conCbu ? `ATENCIÓN: ${numero.format(conCbu)} de ellos con CBU válido. Si el banco los cobra después, se registran a mano.\n` : '')
     + '\nEsta carga modifica la cuenta corriente y no se puede deshacer desde esta pantalla. ¿Continuar?';
 }
 

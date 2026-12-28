@@ -50,11 +50,13 @@ export function describirMovimiento(m: MovimientoCuentaCorriente, desglose: Desg
       .map((d) => d.periodoObligacion?.slice(0, 7))
       .filter(Boolean)
   );
+  // CoopYa no conoce el código que ponemos en los débitos ICBC que el banco no respondió.
+  const descripcion = m.banco === 'ICBC' && m.resultado === 'NP' ? 'No procesado: el banco no lo respondió' : m.resultadoDescripcion;
   return {
     haber: [...haberes].join(', ') || m.periodoCubierto?.slice(0, 7) || '—',
     banco: m.origen || m.banco || '—',
     concepto: m.concepto || (m.tipoImporte === 'CuotaSocial' ? 'CUOTA_SOCIAL' : m.tipoImporte) || '—',
-    respuesta: m.motivo || [m.resultado, m.resultadoDescripcion].filter(Boolean).join(' · ') || m.explicacion || '—'
+    respuesta: m.motivo || [m.resultado, descripcion].filter(Boolean).join(' · ') || m.explicacion || '—'
   };
 }
 

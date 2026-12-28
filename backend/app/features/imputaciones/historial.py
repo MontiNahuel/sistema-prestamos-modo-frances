@@ -1,6 +1,6 @@
 """Registro previo y posterior de cada imputación, para que nada quede sin rastro ni se repita."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 
 from sqlalchemy import insert, select, true, update
@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.features.imputaciones.icbc import Registro
+from app.features.imputaciones.icbc import NO_PROCESADO, Registro
 from app.features.imputaciones.model import OperacionImputacion, RegistroImputacion, ahora
 
 
@@ -30,15 +30,24 @@ class Archivo:
 
 
 def clave(registro: Registro) -> str:
-    """Identifica un renglón del banco aunque llegue otra vez en un archivo distinto."""
+    """Identifica un renglón del banco aunque llegue otra vez en un archivo distinto.
+
+    El que completamos nosotros lleva otra clave: si el banco lo responde después, es un hecho nuevo.
+    """
     partes = (registro.vencimiento, registro.linea[35:39], registro.cbu, registro.importe_centavos,
               registro.referencia, registro.id_persona)
+    if registro.resultado == NO_PROCESADO:
+        partes += (NO_PROCESADO,)
     return hashlib.sha256("|".join(map(str, partes)).encode()).hexdigest()
 
 
-def claves_vigentes(db: Session, registros: list[Registro]) -> set[str]:
-    """Devuelve los renglones que ya están imputados o en curso en este entorno."""
-    claves = [clave(r) for r in registros]
+def clave_completado(registro: Registro) -> str:
+    """Clave con la que quedó anotado este renglón si lo completamos por falta de respuesta."""
+    return clave(replace(registro, resultado=NO_PROCESADO))
+
+
+def claves_vigentes(db: Session, claves: list[str]) -> set[str]:
+    """Devuelve las claves que ya están imputadas o en curso en este entorno."""
     vigentes: set[str] = set()
     for i in range(0, len(claves), 1000):
         vigentes.update(db.scalars(select(RegistroImputacion.clave).where(

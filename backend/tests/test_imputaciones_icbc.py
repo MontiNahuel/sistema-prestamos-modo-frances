@@ -20,7 +20,7 @@ from app.features.auth.controller import obtener_perfil_verificado
 from app.features.auth.schemas import UserProfileResponse
 from app.features.imputaciones import cliente, controller, historial, historial_controller, repository
 from app.features.imputaciones.cobros import planificar
-from app.features.imputaciones.icbc import ArchivoInvalido, ListaRecibida, separar
+from app.features.imputaciones.icbc import ArchivoInvalido, ListaRecibida, cbu_valido, separar
 from app.features.imputaciones.model import OperacionImputacion, RegistroImputacion
 from app.features.imputaciones.planilla import PlanillaInvalida, leer_planilla
 from app.features.imputaciones.repository import Carga, CobroRegistrado, Cuota, Enviado, ListaEnviada
@@ -30,7 +30,6 @@ CABECERA = "1030000000007".ljust(200)
 TOKEN = "00000000-0000-0000-0000-000000000001"
 BASE = "/imputaciones/icbc"
 VTO = "20261218"
-PERMISO = {controller.PERMISO_ICBC}
 
 
 def cbu(persona):
@@ -122,9 +121,18 @@ def test_resume_cobrados_y_rechazados():
     assert [(r.codigo, r.descripcion) for r in control.resultados] == [("OK", "Cobrado"), ("R10", "Falta de fondos")]
 
 
-def test_en_una_incompleta_solo_importan_los_movimientos_recibidos():
-    enviada = presentacion(*DOS_ENVIADOS, enviado(3, 503, movimientos=0))
-    assert controlar(separar(archivo(*DOS))[0], enviada).estado == "INCOMPLETA"
+@pytest.mark.parametrize("faltante", [enviado(3, 503, movimientos=0), enviado(3, 503, None)])
+def test_no_completa_lo_que_coopya_no_podria_imputar(api, coopya, faltante):
+    coopya.enviadas = {11029: presentacion(*DOS_ENVIADOS, faltante)}
+    assert imputar(api, archivo(*DOS), completar=True).status_code == 409 and coopya.pedidos == []
+    # Sin completar, ese registro no se toca y no impide cargar lo recibido.
+    assert imputar(api, archivo(*DOS)).status_code == 200
+
+
+def test_reconoce_un_cbu_por_sus_digitos_verificadores():
+    valido = "2850590940090418135201"  # ejemplo público, no es de una persona
+    assert cbu_valido(valido)
+    assert not any(cbu_valido(c) for c in ("2850590840090418135201", valido[:-1] + "2", valido[1:], "", "'" + valido[1:]))
 
 
 def bloques_de(lineas, enviadas):
@@ -179,22 +187,18 @@ class CoopYaFalso:
         self.enviadas = {11029: presentacion(*DOS_ENVIADOS)}
         self.contestar = lambda: httpx.Response(200, json={"success": True, "message": "OK: 2 registros"})
         self.carga = Carga(2, 2)
-        self.permisos = PERMISO
         self.pedidos = []
-        self.procedimiento = []
         self.por_cbu = {cbu(601): {601}}
         self.por_documento = {}
         self.cuotas = {601: [Cuota(90, 601, "2026-11", 725000, "PENDIENTE")]}
         self.cobros = {}
         self.pendientes = {}
-        self.cuotas_lista = {("011029-000001", 501): ("2026-11", "PAGADA")}
+        self.cuotas_lista = {("011029-000001", 501): [Cuota(80, 501, "2026-11", 725000, "PAGADA")]}
         self.estado_cuota = "PAGADA"
         for nombre, funcion in {
             "obtener_enviadas": lambda numeros: {n: v for n, v in self.enviadas.items() if n in numeros},
             "listas_por_vencimiento": lambda fechas: [n for n, v in self.enviadas.items() if v.vencimiento in fechas],
             "obtener_carga": lambda numero: self.carga,
-            "permisos_de": lambda token: self.permisos,
-            "cargar_respuesta_incompleta": self._procedimiento,
             "personas_por_cbu": lambda cbus: self.por_cbu,
             "personas_por_documento": lambda documentos: self.por_documento,
             "nombres": lambda personas: {p: (str(p), "FICTICIO") for p in personas},
@@ -212,11 +216,6 @@ class CoopYaFalso:
     def _atender(self, pedido):
         self.pedidos.append((pedido.url.path, pedido.read()))
         return self.contestar()
-
-    def _procedimiento(self, token, lista, registros):
-        self.procedimiento.append((token, lista, [r.referencia for r in registros]))
-        self.carga = Carga(len(registros), len(registros))
-        return True, "OK"
 
     def aceptar_cobros(self):
         """Contesta como CoopYa y guarda el movimiento con su motivo."""
@@ -257,10 +256,11 @@ def analizar(api, contenido):
     return r.json()
 
 
-def imputar(api, contenido=None, huella=None, base=None):
+def imputar(api, contenido=None, huella=None, base=None, completar=None):
     contenido = contenido or archivo(*DOS, linea(11041, 1, 601))
     huella = huella or analizar(api, contenido)["listas"][0]["huella"]
-    return api.post(f"{BASE}/imputar", data={"huella": huella, "base": base or settings.COOPYA_DB_NAME},
+    return api.post(f"{BASE}/imputar", data={"huella": huella, "base": base or settings.COOPYA_DB_NAME,
+                          **({} if completar is None else {"completar": str(completar).lower()})},
                     files={"archivo": ("carpeta/r.txt", contenido)})
 
 
@@ -283,9 +283,9 @@ def test_muestra_cada_registro_con_su_persona_y_su_cuota(api, coopya):
     filas = registros(api, archivo(*DOS))
     assert [(f["id_persona"], f["resultado"], f["descripcion"], f["haber"], f["estado_cuota"]) for f in filas] == [
         (501, "OK", "Cobrado", "2026-11", "PAGADA"), (502, "R10", "Falta de fondos", None, None),
-        (503, "", "Sin respuesta del banco", None, None)]
+        (503, "", "Sin respuesta del banco · CBU inválido", None, None)]
     assert (filas[0]["nombre"], filas[0]["documento"], filas[0]["cbu"]) == ("FICTICIO", "501", cbu(501))
-    assert coopya.pedidos == coopya.procedimiento == []
+    assert coopya.pedidos == []
 
 
 def test_sin_presentacion_la_persona_sale_del_cbu_y_no_del_numero_del_banco(api, coopya):
@@ -338,20 +338,66 @@ def test_la_lista_renumerada_guarda_el_original_y_lo_enviado(api, coopya):
     assert (o["lista_banco"], o["lista_coopya"]) == (11019, 11020)
 
 
-def test_la_incompleta_usa_el_procedimiento_y_solo_lo_recibido(api, coopya):
-    coopya.enviadas = {11029: presentacion(*DOS_ENVIADOS, enviado(3, 503))}
-    r = imputar(api)
-    assert r.status_code == 200 and r.json()["completa"] is True
-    assert coopya.pedidos == []
-    assert coopya.procedimiento == [(TOKEN, 11029, ["011029-000001", "011029-000002"])]
-    assert api.get("/imputaciones/historial/1").json()["tipo"] == "LISTA_INCOMPLETA"
+INCOMPLETA = {11029: presentacion(enviado(), enviado(2, 503, 550000), enviado(3, 502))}
+RECIBIDOS = (linea(), linea(orden=3, persona=502, resultado="R10"))
 
 
-def test_la_incompleta_exige_el_permiso_de_coopya(api, coopya, db):
-    coopya.enviadas = {11029: presentacion(*DOS_ENVIADOS, enviado(3, 503))}
-    coopya.permisos = {"OTRO"}
-    assert imputar(api).status_code == 403
-    assert coopya.procedimiento == [] and db.scalars(select(OperacionImputacion)).all() == []
+def test_la_incompleta_se_completa_como_no_procesada(api, coopya):
+    coopya.enviadas, coopya.carga = INCOMPLETA, Carga(3, 3)
+    contenido = archivo(*RECIBIDOS)
+    r = imputar(api, contenido, completar=True)
+    assert r.status_code == 200 and (r.json()["completa"], r.json()["respuestas"]) == (True, 3)
+    (ruta, _), = coopya.pedidos
+    assert ruta == "/Procesos/CargarRespuestaIcbc"
+    ver = lambda v: api.get("/imputaciones/historial/1/archivo", params={"version": v}).content
+    assert ver("original") == contenido  # lo del banco queda como vino
+    lineas = ver("enviado").decode().splitlines()
+    assert all(len(l) == 200 for l in lineas)
+    assert (lineas[1], lineas[3]) == RECIBIDOS
+    assert lineas[2][:133] == linea(orden=2, persona=503, importe=550000, resultado="NP")[:133]
+    assert lineas[2][133:149].isspace()  # sin fecha de rechazo ni de reversa
+    assert "SISTEMA FRANCES" in lineas[2]
+    assert lineas[-1].rstrip() == "9" + "00000003" + "00000002000000"
+    o = api.get("/imputaciones/historial/1").json()
+    assert (o["tipo"], o["registros"], o["cobrados"]) == ("LISTA_COMPLETADA", 3, 1)
+    assert [(m["id_persona"], m["resultado"]) for m in o["movimientos"]] == [(501, "OK"), (502, "R10"), (503, "NP")]
+
+
+@pytest.mark.parametrize("carga, completa", [(Carga(2, 2), True), (Carga(3, 3), True), (Carga(1, 1), False), (Carga(3, 2), False)])
+def test_por_defecto_envia_solo_lo_recibido(api, coopya, carga, completa):
+    """Vale también si CoopYa responde por su cuenta los que faltan."""
+    coopya.enviadas, coopya.carga = INCOMPLETA, carga
+    contenido = archivo(*RECIBIDOS)
+    assert imputar(api, contenido).json()["completa"] is completa
+    assert contenido in coopya.pedidos[0][1] and b"NP " not in coopya.pedidos[0][1]
+    o = api.get("/imputaciones/historial/1").json()
+    assert (o["tipo"], o["registros"]) == ("LISTA_INCOMPLETA", 2) and "sólo lo recibido" in o["detalle"]
+
+
+def test_si_coopya_no_acepta_parciales_lo_explica_y_permite_completar(api, coopya):
+    coopya.enviadas, coopya.carga = INCOMPLETA, Carga(0, 0)
+    aceptar = coopya.contestar
+    coopya.contestar = lambda: httpx.Response(200, json={"success": False, "message": "Cantidad de registros no coincide."})
+    r = imputar(api, archivo(*RECIBIDOS))
+    assert r.status_code == 409
+    assert "nada: Cantidad de registros no coincide. Podés elegir completar con NP" in r.json()["detail"]
+    assert api.get("/imputaciones/historial/1").json()["estado"] == "RECHAZADA"
+    coopya.contestar, coopya.carga = aceptar, Carga(3, 3)
+    assert imputar(api, archivo(*RECIBIDOS), completar=True).json()["completa"] is True
+
+
+def test_completar_no_cambia_una_lista_entera(api, coopya):
+    assert imputar(api, archivo(*DOS), completar=True).json()["completa"] is True
+    assert archivo(*DOS) in coopya.pedidos[0][1]
+    assert api.get("/imputaciones/historial/1").json()["tipo"] == "LISTA"
+
+
+def test_un_archivo_completado_no_se_puede_cargar_como_si_fuera_del_banco(api, coopya):
+    coopya.enviadas = INCOMPLETA
+    imputar(api, archivo(*RECIBIDOS), completar=True)
+    enviado_ = api.get("/imputaciones/historial/1/archivo", params={"version": "enviado"}).content
+    with pytest.raises(ArchivoInvalido):
+        separar(enviado_)
 
 
 @pytest.mark.parametrize("enviada", [
@@ -360,7 +406,7 @@ def test_la_incompleta_exige_el_permiso_de_coopya(api, coopya, db):
 def test_no_envia_listas_que_no_estan_para_imputar(api, coopya, enviada):
     coopya.enviadas = {11029: enviada} if enviada else {}
     assert imputar(api).status_code == 409
-    assert coopya.pedidos == coopya.procedimiento == []
+    assert coopya.pedidos == []
 
 
 def test_no_envia_si_cambio_el_archivo_o_el_destino(api, coopya):
@@ -542,6 +588,47 @@ def test_registra_el_cobro_manual_una_sola_vez(api, coopya):
     assert analizar(api, archivo(SUELTO, *DOS))["cobros"][0]["estado"] == "IMPUTADO"
     assert cobrar(api, claves=[clave])["resultados"][0]["estado"] == "OMITIDO"
     assert len(coopya.pedidos) == 1
+
+
+TARDIO = archivo(linea(orden=2, persona=503, importe=550000))
+
+
+def completar(api, coopya, estado="RECHAZADA", importe=550000):
+    """Deja la lista completada y a CoopYa con su respuesta cargada."""
+    coopya.enviadas, coopya.carga = INCOMPLETA, Carga(3, 3)
+    assert imputar(api, archivo(*RECIBIDOS), completar=True).status_code == 200
+    coopya.enviadas = {11029: ListaEnviada(3, True, VTO, INCOMPLETA[11029].registros)}
+    coopya.cuotas_lista = {("011029-000002", 503): [Cuota(70, 503, "2026-12", importe, estado)]}
+    coopya.pedidos.clear()
+
+
+def test_el_cobro_que_llega_despues_paga_la_misma_cuota_una_sola_vez(api, coopya):
+    completar(api, coopya)
+    c, = analizar(api, TARDIO)["cobros"]
+    assert (c["estado"], c["id_persona"], c["identificado_por"], c["id_cuota"], c["haber"]) == (
+        "PARA_IMPUTAR", 503, "LISTA", 70, "2026-12")
+    coopya.aceptar_cobros()
+    assert [x["estado"] for x in cobrar(api, TARDIO)["resultados"]] == ["APLICADA"]
+    datos = json.loads(coopya.pedidos[0][1])
+    assert (datos["idPersona"], datos["idCuota"], datos["importePesos"]) == (503, 70, 5500.0)
+    assert analizar(api, TARDIO)["cobros"][0]["estado"] == "IMPUTADO"
+    assert cobrar(api, TARDIO)["resultados"][0]["estado"] == "OMITIDO" and len(coopya.pedidos) == 1
+
+
+@pytest.mark.parametrize("cuota, importe, estado", [
+    ("PAGADA", 550000, "SEGUNDO_COBRO"), ("EN_PROCESO", 550000, "EN_ESPERA"),
+    ("INACTIVA", 550000, "REVISAR"), ("RECHAZADA", 725000, "REVISAR"),
+])
+def test_el_cobro_tardio_no_se_registra_si_la_cuota_no_esta_clara(api, coopya, cuota, importe, estado):
+    completar(api, coopya, cuota, importe)
+    assert analizar(api, TARDIO)["cobros"][0]["estado"] == estado
+    assert cobrar(api, TARDIO)["resultados"][0]["estado"] == "OMITIDO" and coopya.pedidos == []
+
+
+def test_lo_que_ya_se_imputo_o_vuelve_rechazado_no_es_un_cobro_tardio(api, coopya):
+    completar(api, coopya)
+    rechazo = linea(orden=2, persona=503, importe=550000, resultado="R10")
+    assert analizar(api, archivo(RECIBIDOS[0], rechazo))["cobros"] == []
 
 
 def test_no_repite_un_cobro_hecho_desde_otra_instalacion(api, coopya, db):

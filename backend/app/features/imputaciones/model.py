@@ -23,7 +23,7 @@ class OperacionImputacion(Base):
     id = Column(ID, primary_key=True, autoincrement=True)
     entorno = Column(String(60), nullable=False)  # base de CoopYa donde se imputó
     banco = Column(String(10), nullable=False)
-    tipo = Column(String(20), nullable=False)  # LISTA, LISTA_INCOMPLETA, COBRO_MANUAL
+    tipo = Column(String(20), nullable=False)  # LISTA, LISTA_INCOMPLETA, LISTA_COMPLETADA, COBRO_MANUAL
     estado = Column(String(15), nullable=False, index=True)  # EN_CURSO, APLICADA, RECHAZADA, INCIERTA
     lista_banco = Column(Integer, nullable=False, index=True)
     lista_coopya = Column(Integer, nullable=True)  # distinta si el banco devolvió otro número

@@ -34,15 +34,21 @@ const LISTA = { numero: 11029, numero_banco: 11029, recibidos: 14, cobrados: 3, 
 test('la confirmación muestra destino, lista, cantidades e importe', () => {
   const texto = textoConfirmacion(LISTA, PRUEBA);
   for (const parte of ['11029', 'prueba (test.ejemplo · Beta)', 'Registros: 14', 'Cobrados: 3', '21.750,00', 'Rechazados: 11']) assert.ok(texto.includes(parte), parte);
-  assert.doesNotMatch(texto, /sin respuesta|se corrige/);
+  assert.doesNotMatch(texto, /sin respuesta|se corrige/i);
   assert.match(textoConfirmacion(LISTA, { ...PRUEBA, produccion: true }), /PRODUCCIÓN/);
   assert.equal(Object.keys(ESTADOS_IMPUTACION).length, 5);
 });
 
-test('la confirmación avisa si se corrige el número o faltan respuestas', () => {
-  const texto = textoConfirmacion({ ...LISTA, numero: 11020, numero_banco: 11019, sin_respuesta: [{}, {}] }, PRUEBA);
+test('la confirmación avisa si se corrige el número o se completan faltantes', () => {
+  const lista = { ...LISTA, numero: 11020, numero_banco: 11019, sin_respuesta: [{ cbu_valido: false }, { cbu_valido: true }] };
+  const texto = textoConfirmacion(lista, PRUEBA, true);
   assert.match(texto, /número 11019: se corrige a 11020/);
-  assert.match(texto, /sin respuesta del banco: 2/);
+  assert.match(texto, /Sin respuesta del banco: 2\. Se completan como no procesados \(NP\)/);
+  assert.match(texto, /ATENCIÓN: 1 de ellos con CBU válido/);
+  assert.doesNotMatch(textoConfirmacion({ ...LISTA, sin_respuesta: [{ cbu_valido: false }] }, PRUEBA, true), /ATENCIÓN/);
+  assert.match(textoConfirmacion(lista, PRUEBA), /Sin respuesta del banco: 2\. No se envían/);
+  assert.doesNotMatch(textoConfirmacion(lista, PRUEBA), /NP|ATENCIÓN/);
+  assert.equal(formularioImputacion(new File(['x'], 'r.txt'), { completar: false }).get('completar'), 'false');
 });
 
 test('sólo se ofrecen para imputar las completas y las incompletas', () => {
@@ -69,6 +75,7 @@ test('los movimientos de CoopYa muestran banco, haber y respuesta', () => {
   const desglose = [{ idMovimiento: 7, periodoObligacion: '2026-11-01T00:00:00' }, { idMovimiento: 8, periodoObligacion: '2026-10-01T00:00:00' }];
   assert.deepEqual(describirMovimiento({ id: 7, concepto: '', banco: 'ICBC', tipoImporte: 'CuotaSocial', resultado: 'R10', resultadoDescripcion: 'Falta de fondos' }, desglose),
     { haber: '2026-11', banco: 'ICBC', concepto: 'CUOTA_SOCIAL', respuesta: 'R10 · Falta de fondos' });
+  assert.equal(describirMovimiento({ id: 7, concepto: '', banco: 'ICBC', resultado: 'NP', resultadoDescripcion: 'Código no reconocido: NP' }, []).respuesta, 'NP · No procesado: el banco no lo respondió');
   assert.deepEqual(describirMovimiento({ id: 'local', concepto: 'Préstamo', origen: 'SISTEMA_FRANCES', explicacion: 'Pago' }, desglose),
     { haber: '—', banco: 'SISTEMA_FRANCES', concepto: 'Préstamo', respuesta: 'Pago' });
 });

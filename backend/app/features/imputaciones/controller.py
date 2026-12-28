@@ -21,13 +21,11 @@ from app.features.imputaciones import historial, repository
 from app.features.imputaciones.cliente import (
     ImputacionIncierta, ImputacionRechazada, cargar_respuesta_icbc, registrar_cobro_manual,
 )
-from app.features.imputaciones.cobros import CobroManual, planificar
+from app.features.imputaciones.cobros import CobroManual, candidatos, planificar
 from app.features.imputaciones.icbc import MAX_BYTES, ArchivoInvalido, ListaRecibida, Registro, separar
 from app.features.imputaciones.planilla import MAX_BYTES as MAX_PLANILLA, PlanillaInvalida, leer_planilla
 from app.features.imputaciones.registros import RegistroLista, detallar
 from app.features.imputaciones.service import Bloque, ListaControlada, armar_bloques, separar_ajenos
-
-PERMISO_ICBC = "GESTION.PROCESOS.PRESENTACION_ICBC.ACCEDER"
 
 router = APIRouter(
     prefix="/imputaciones/icbc",
@@ -136,9 +134,10 @@ def planificar_cobros(db: Session, bloques: list[Bloque], planilla: UploadFile |
             documentos = leer_planilla(contenido)
         except PlanillaInvalida as exc:
             raise HTTPException(422, str(exc)) from None
-    sueltos = [r for b in bloques if b.control.estado == "NO_ESTA" for r in b.original.registros if r.resultado == "OK"]
+    claves = [c for original, en_coopya, _ in candidatos(bloques)
+              for c in (historial.clave(original), historial.clave_completado(en_coopya))]
     try:
-        return planificar(bloques, documentos, historial.claves_vigentes(db, sueltos))
+        return planificar(bloques, documentos, historial.claves_vigentes(db, claves))
     except (pyodbc.Error, RuntimeError):
         logger.exception("No se pudieron vincular los cobros con CoopYa SQL")
         raise HTTPException(503, "No se pudieron buscar las personas y cuotas en CoopYa SQL.") from None
@@ -213,7 +212,8 @@ def _estado_en_coopya(lista: int, esperados: int) -> tuple[str, repository.Carga
     except (pyodbc.Error, RuntimeError):
         logger.exception("No se pudo verificar la lista ICBC %s después de enviarla", lista)
         return "INCIERTA", None
-    if carga.respuestas == carga.imputados == esperados:
+    # En una carga parcial CoopYa podría responder por su cuenta los que faltan.
+    if carga.respuestas == carga.imputados >= esperados:
         return "APLICADA", carga
     return ("INCIERTA" if carga.respuestas else "SIN_CARGA"), carga
 
@@ -224,59 +224,66 @@ def imputar(
     archivo: Archivo,
     huella: Annotated[str, Form(min_length=64, max_length=64)],
     base: Annotated[str, Form(max_length=60)],
+    completar: Annotated[bool, Form()] = False,
     authorization: Annotated[str | None, Header()] = None,
     x_token: Annotated[str | None, Header(alias="X-Auth-Token")] = None,
     perfil: UserProfileResponse = Depends(obtener_perfil_verificado),
     db: Session = Depends(get_db),
 ):
-    """Vuelve a controlar la lista, la anota en el historial, la carga y verifica cómo quedó."""
+    """Vuelve a controlar la lista, la anota en el historial, la carga y verifica cómo quedó.
+
+    Con `completar`, lo que el banco no respondió se agrega como no procesado (NP). Es para las
+    versiones de CoopYa que sólo aceptan listas enteras; sin él se envía lo recibido.
+    """
     exigir_destino(base)
     bloque = buscar_bloque(archivo, huella)
     control, lista = bloque.control, bloque.lista
     if control.estado not in ("LISTA", "INCOMPLETA"):
         raise HTTPException(409, " ".join([f"La lista {lista.numero} no se puede imputar.", *control.motivos]))
     token = _token(authorization, x_token)
-    completa = control.estado == "LISTA"
-    if not completa:
-        # El procedimiento no controla permisos: se exige el mismo que pide el endpoint.
-        try:
-            permitido = PERMISO_ICBC in repository.permisos_de(token)
-        except (pyodbc.Error, RuntimeError):
-            raise HTTPException(503, "No se pudieron verificar tus permisos en CoopYa. No se envió nada.") from None
-        if not permitido:
-            raise HTTPException(403, "Tu usuario no tiene permiso en CoopYa para procesar presentaciones ICBC.")
+    faltan = len(control.sin_respuesta)
+    tipo, detalle, completados = "LISTA", [*control.motivos], []
+    if faltan and completar:
+        if not all(f.completable for f in control.sin_respuesta):
+            raise HTTPException(409, "Hay registros sin respuesta que CoopYa no tiene cómo imputar. No se puede completar "
+                                     "la lista.")
+        tipo, completados = "LISTA_COMPLETADA", bloque.completados()
+        detalle.append(f"Se completaron {faltan} como no procesados (NP).")
+        lista = ListaRecibida(lista.numero, lista.cabecera,
+                              sorted([*lista.registros, *completados], key=lambda r: r.referencia))
+    elif faltan:
+        tipo = "LISTA_INCOMPLETA"
+        detalle.append("Se envió sólo lo recibido.")
 
     try:
         operacion = historial.iniciar(
             db, quien=historial.Quien(perfil.id, perfil.usuario, request.client.host if request.client else None),
-            archivo=identificar_archivo(archivo), tipo="LISTA" if completa else "LISTA_INCOMPLETA",
+            archivo=identificar_archivo(archivo), tipo=tipo,
             lista_banco=control.numero_banco, lista_coopya=lista.numero,
-            detalle=" ".join(control.motivos) or "Coincide registro por registro con lo enviado.",
+            detalle=" ".join(detalle) or "Coincide registro por registro con lo enviado.",
             original=bloque.original.contenido(), enviado=lista.contenido(),
             registros=[(r, {"id_persona": r.id_persona, "identificado_por": "LISTA"})
-                       for r in bloque.original.registros],
+                       for r in [*bloque.original.registros, *completados]],
         )
     except historial.YaImputado as exc:
         raise HTTPException(409, str(exc)) from None
 
     logger.info("Imputación ICBC %s: lista %s, %s registros, usuario %s",
-                operacion, lista.numero, control.recibidos, perfil.id)
+                operacion, lista.numero, len(lista.registros), perfil.id)
     mensaje, rechazo = "", None
     try:
-        if completa:
-            mensaje = cargar_respuesta_icbc(token, lista.numero, lista.nombre, lista.contenido())
-        else:
-            aplicada, mensaje = repository.cargar_respuesta_incompleta(token, lista.numero, lista.registros)
-            if not aplicada:
-                rechazo = HTTPException(409, mensaje or "CoopYa no aplicó la respuesta y no informó el motivo.")
+        mensaje = cargar_respuesta_icbc(token, lista.numero, lista.nombre, lista.contenido())
     except ImputacionRechazada as exc:
         mensaje, rechazo = str(exc), HTTPException(exc.status_code, str(exc))
     except (ImputacionIncierta, pyodbc.Error, RuntimeError) as exc:
         logger.error("CoopYa no confirmó la lista ICBC %s: %s", lista.numero, type(exc).__name__)
         mensaje = "CoopYa no contestó con claridad."
 
-    estado, carga = _estado_en_coopya(lista.numero, control.recibidos)
+    estado, carga = _estado_en_coopya(lista.numero, len(lista.registros))
     if rechazo and estado == "SIN_CARGA":
+        if tipo == "LISTA_INCOMPLETA" and rechazo.status_code == 409:
+            rechazo.detail = (f"CoopYa no aceptó la carga parcial y no cambió nada: {mensaje.rstrip(' .')}. "
+                              "Podés elegir completar con NP los registros sin respuesta.")
         historial.cerrar(db, operacion, "RECHAZADA", mensaje)
         raise rechazo
     if estado == "SIN_CARGA":
@@ -352,7 +359,7 @@ def imputar_cobros(
     bloques = controlar_en_coopya(leer_listas(archivo))
     cobros = {c.clave: c for c in planificar_cobros(db, bloques, planilla)}
     registros = {historial.clave(r): (r, b.original.cabecera)
-                 for b in bloques if b.control.estado == "NO_ESTA" for r in b.original.registros}
+                 for b in bloques if b.control.estado in ("NO_ESTA", "YA_RESPONDIDA") for r in b.original.registros}
     quien = historial.Quien(perfil.id, perfil.usuario, request.client.host if request.client else None)
     origen = identificar_archivo(archivo)
     token = _token(authorization, x_token)

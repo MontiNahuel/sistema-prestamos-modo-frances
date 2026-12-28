@@ -2,11 +2,8 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-import json
 
-from app.features.imputaciones.icbc import Registro
 from app.features.presentaciones_reporte.repository import cursor_coopya
-from app.integrations.coopya_db_client import coopya_db_client
 
 
 @dataclass(frozen=True)
@@ -168,18 +165,23 @@ def cuotas_sociales(personas: list[int]) -> dict[int, list[Cuota]]:
     return cuotas
 
 
-def cuotas_de_lista(numero: int) -> dict[tuple[str, int], tuple[str, str]]:
-    """Haber y estado actual de la cuota social que cobra cada renglón de una presentación."""
+def cuotas_de_lista(numero: int) -> dict[tuple[str, int], list[Cuota]]:
+    """Cuotas sociales que cobra cada renglón de una presentación, como están ahora."""
+    cuotas: dict[tuple[str, int], list[Cuota]] = defaultdict(list)
     with cursor_coopya() as cursor:
         cursor.execute("""
-            SELECT d.Det_ReferenciaDebito, d.IdPersona, CONVERT(char(7), c.Periodo, 120), c.Estado
+            SELECT DISTINCT d.Det_ReferenciaDebito, d.IdPersona, c.Id, CONVERT(char(7), c.Periodo, 120),
+                   c.ImporteReferencia, c.Estado
             FROM dbo.PresentacionIcbcAuditoriaDetalle d
             JOIN dbo.PersonasRepositorio pr ON pr.PresentacionId_Det = d.Id AND pr.Banco = 'ICBC'
             JOIN dbo.CuentaCorrienteDesglose g ON g.IdMovimiento = pr.Id AND g.Concepto = 'CUOTA_SOCIAL'
             JOIN dbo.PersonaCuotaSocial c ON c.Id = g.IdCuota
             WHERE d.IdAuditoria = (SELECT MAX(Id) FROM dbo.PresentacionIcbcAuditoria WHERE ReferenciaDeb = ?)
         """, numero)
-        return {((f[0] or "").strip(), f[1]): (f[2], f[3]) for f in cursor.fetchall()}
+        for referencia, persona, id_cuota, haber, importe, estado in cursor.fetchall():
+            cuotas[(referencia or "").strip(), persona].append(
+                Cuota(id_cuota, persona, haber, round((importe or 0) * 100), estado))
+    return cuotas
 
 
 def pendientes_por_cbu(vencimientos: list[str], cbus: set[str], cuit: str) -> dict[tuple[str, str, int], set[int]]:
@@ -200,50 +202,6 @@ def pendientes_por_cbu(vencimientos: list[str], cbus: set[str], cuit: str) -> di
         if cbu in cbus and importe is not None and (presentante == cuit or not cuit):
             pendientes[cbu, vencimiento, importe].add(lista)
     return pendientes
-
-
-def permisos_de(token: str) -> set[str]:
-    """Permisos efectivos de la sesión, con la misma regla que aplica CoopYa."""
-    with cursor_coopya() as cursor:
-        cursor.execute("{CALL dbo.sp_Seguridad_ContextoPorToken (?)}", token)
-        if not cursor.fetchall() or not cursor.nextset():
-            return set()
-        return {f[0] for f in cursor.fetchall()}
-
-
-def cargar_respuesta_incompleta(token: str, lista: int, registros: list[Registro]) -> tuple[bool, str]:
-    """Imputa los renglones recibidos con el procedimiento que usa CoopYa.
-
-    El endpoint exige la lista completa; el procedimiento acepta lo recibido y no toca
-    los renglones que el banco no respondió. Abre y confirma su propia transacción.
-    """
-    detalle = json.dumps([
-        {"p": r.id_persona, "d": r.referencia, "m": f"{r.importe_centavos / 100:.2f}", "r": r.resultado}
-        for r in registros
-    ])
-    with coopya_db_client._connection() as conexion:
-        if conexion is None:
-            raise RuntimeError("Conexión con CoopYa SQL deshabilitada")
-        conexion.autocommit = True
-        conexion.timeout = 120
-        cursor = conexion.cursor()
-        cursor.execute("""
-            SET NOCOUNT ON;
-            DECLARE @json NVARCHAR(MAX) = ?, @lista INT = ?, @cantidad INT = ?, @token NVARCHAR(36) = ?;
-            DECLARE @detalles dbo.ClienteCuentaCorrienteTableType, @salida INT, @mensaje NVARCHAR(500);
-            INSERT @detalles (IdPersona, Det_ReferenciaDebito, Monto, Resultado, ReferenciaDeb)
-            SELECT p, d, m, r, @lista FROM OPENJSON(@json)
-            WITH (p INT, d VARCHAR(15), m DECIMAL(18, 2), r VARCHAR(10));
-            EXEC @salida = dbo.InsertarPresentacionIcbcRespuesta
-                 @ReferenciaDeb = @lista, @CantidadEsperada = @cantidad, @Detalles = @detalles,
-                 @Token = @token, @MensajeValidacion = @mensaje OUTPUT;
-            SELECT Resultado = @salida, Mensaje = @mensaje;
-        """, detalle, lista, len(registros), token)
-        while cursor.description is None or cursor.description[0][0] != "Resultado":
-            if not cursor.nextset():
-                raise RuntimeError("CoopYa no devolvió el resultado de la carga")
-        resultado, mensaje = cursor.fetchone()
-    return resultado == 0, mensaje or ""
 
 
 @dataclass(frozen=True)

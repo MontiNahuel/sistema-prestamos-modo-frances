@@ -11,6 +11,8 @@ import re
 LARGO = 200
 MAX_BYTES = 20 * 1024 * 1024
 CODIGO_DEBITO = "3700"
+# Código propio, no del banco: el débito se envió y el banco no lo respondió.
+NO_PROCESADO = "NP"
 
 MOTIVOS = {
     "OK": "Cobrado",
@@ -34,6 +36,7 @@ MOTIVOS = {
     "R75": "Fecha inválida",
     "R86": "Identificador de la empresa erróneo",
     "R94": "Día no laborable",
+    NO_PROCESADO: "No procesado: el banco no lo respondió",
 }
 
 
@@ -86,6 +89,31 @@ class ListaRecibida:
     @property
     def nombre(self) -> str:
         return f"RESPUESTA_{self.numero}.txt"
+
+
+def _digito(cifras: str, pesos: str) -> int:
+    return -sum(int(c) * int(p) for c, p in zip(cifras, pesos)) % 10
+
+
+def cbu_valido(cbu: str) -> bool:
+    """Controla los dos dígitos verificadores del CBU."""
+    return (re.fullmatch(r"[0-9]{22}", cbu) is not None
+            and _digito(cbu[:7], "7139713") == int(cbu[7])
+            and _digito(cbu[8:21], "3971397139713") == int(cbu[21]))
+
+
+def no_procesado(modelo: Registro, *, referencia: str, id_persona: int, cbu: str, importe_centavos: int) -> Registro:
+    """Arma el renglón de un débito que el banco no respondió, con las fechas de otro de su lista.
+
+    `separar` no acepta este código: un archivo completado no se puede volver a cargar como si
+    fuera del banco.
+    """
+    cbu = cbu[:22]
+    linea = (f"{modelo.linea[:35]}{CODIGO_DEBITO}{cbu:<22}{importe_centavos:010d}{referencia:<15}{id_persona:<22}"
+             f"{NO_PROCESADO:<3}{'0' * 22:<38}SIN RESPUESTA DEL BANCO - SISTEMA FRANCES").ljust(LARGO)
+    return Registro(linea=linea, lista=int(referencia[:6]), referencia=referencia, id_persona=id_persona, cbu=cbu,
+                    importe_centavos=importe_centavos, resultado=NO_PROCESADO, vencimiento=modelo.vencimiento,
+                    reversion=False)
 
 
 def _leer_registro(linea: str, numero: int) -> Registro:

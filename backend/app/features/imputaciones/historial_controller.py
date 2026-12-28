@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 POR_PAGINA = 50
 ESPERA = timedelta(minutes=5)
 
-Tipo = Literal["LISTA", "LISTA_INCOMPLETA", "COBRO_MANUAL"]
+Tipo = Literal["LISTA", "LISTA_INCOMPLETA", "LISTA_COMPLETADA", "COBRO_MANUAL"]
 Estado = Literal["EN_CURSO", "APLICADA", "RECHAZADA", "INCIERTA"]
 
 
@@ -193,7 +193,7 @@ def verificar(operacion_id: int, db: Session = Depends(get_db)):
 def _consultar(operacion: Operacion) -> tuple[str, str, int | None]:
     if operacion.tipo != "COBRO_MANUAL":
         carga = repository.obtener_carga(operacion.lista_coopya)
-        if carga.respuestas == carga.imputados == operacion.registros:
+        if carga.respuestas == carga.imputados >= operacion.registros:
             return "APLICADA", "la lista quedó cargada e imputada.", None
         if not carga.respuestas:
             return "RECHAZADA", "CoopYa no tiene la respuesta; se puede volver a imputar.", None

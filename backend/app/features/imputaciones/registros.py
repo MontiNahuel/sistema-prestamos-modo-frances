@@ -35,15 +35,18 @@ def detallar(bloque: Bloque) -> list[RegistroLista]:
         cuotas = repository.cuotas_de_lista(control.numero)
 
     def armar(r, resultado: str, descripcion: str) -> RegistroLista:
-        haber, estado = cuotas.get((r.referencia, r.id_persona), (None, None))
+        propias = cuotas.get((r.referencia, r.id_persona))
+        cuota = max(propias, key=lambda c: c.haber) if propias else None
         return RegistroLista(
             referencia=r.referencia, id_persona_banco=r.id_persona, cbu=r.cbu, importe_centavos=r.importe_centavos,
             id_persona=personas.get(r.cbu) if control.estado == "NO_ESTA" else r.id_persona,
-            resultado=resultado, descripcion=descripcion, haber=haber, estado_cuota=estado,
+            resultado=resultado, descripcion=descripcion, haber=cuota.haber if cuota else None,
+            estado_cuota=cuota.estado if cuota else None,
         )
 
     filas = [armar(r, r.resultado, MOTIVOS.get(r.resultado, "Código no informado en el instructivo")) for r in registros]
-    filas += [armar(r, "", "Sin respuesta del banco") for r in control.sin_respuesta]
+    filas += [armar(r, "", f"Sin respuesta del banco · CBU {'válido' if r.cbu_valido else 'inválido'}")
+              for r in control.sin_respuesta]
     fichas = repository.nombres(sorted({f.id_persona for f in filas if f.id_persona is not None}))
     for fila in filas:
         fila.documento, fila.nombre = fichas.get(fila.id_persona, ("", ""))

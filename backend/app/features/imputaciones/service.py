@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from app.features.imputaciones.icbc import MOTIVOS, ListaRecibida, Registro
+from app.features.imputaciones.icbc import MOTIVOS, ListaRecibida, Registro, cbu_valido, no_procesado
 from app.features.imputaciones.repository import ListaEnviada
 
 Estado = Literal["LISTA", "INCOMPLETA", "NO_COINCIDE", "YA_RESPONDIDA", "NO_ESTA"]
@@ -23,7 +23,9 @@ class SinRespuesta(BaseModel):
     referencia: str
     id_persona: int
     cbu: str
+    cbu_valido: bool
     importe_centavos: int | None
+    completable: bool  # tiene importe y un único movimiento donde anotar el NP
 
 
 class ListaControlada(BaseModel):
@@ -86,7 +88,8 @@ def controlar(recibida: ListaRecibida, enviada: ListaEnviada | None, numero_banc
 
         faltantes = [
             SinRespuesta(referencia=e.referencia, id_persona=e.id_persona, cbu=e.cbu,
-                         importe_centavos=e.importe_centavos)
+                         cbu_valido=cbu_valido(e.cbu), importe_centavos=e.importe_centavos,
+                         completable=e.movimientos == 1 and e.importe_centavos is not None)
             for clave, e in originales.items() if clave not in claves
         ]
         no_coincide = bool(motivos)
@@ -131,6 +134,11 @@ class Bloque:
     control: ListaControlada
     lista: ListaRecibida  # con el número corregido, si hizo falta
     original: ListaRecibida
+
+    def completados(self) -> list[Registro]:
+        """Renglones que el banco no respondió, para que CoopYa reciba la lista entera."""
+        return [no_procesado(self.lista.registros[0], referencia=f.referencia, id_persona=f.id_persona, cbu=f.cbu,
+                             importe_centavos=f.importe_centavos) for f in self.control.sin_respuesta]
 
 
 def _sin_lista(registro) -> tuple:
