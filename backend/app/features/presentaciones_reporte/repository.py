@@ -14,6 +14,7 @@ Canal = Literal["BAPRO", "NACION", "ICBC", "COMERCIO"]
 class Auditoria:
     tabla: str
     importe: str
+    campo_fecha_impacto: str
     tabla_detalle: str | None = None
     total: str | None = None
     generada: str = "1 = 1"
@@ -28,11 +29,12 @@ class Auditoria:
 
 AUDITORIAS: dict[Canal, Auditoria] = {
     "BAPRO": Auditoria(
-        "PresentacionBaproAuditoria", "Importe",
+        "PresentacionBaproAuditoria", "Importe", "FechaVencimiento",
         generada="COALESCE(a.TipoExportacion, '') NOT IN ('Externo', 'Externa')",
     ),
     "NACION": Auditoria(
-        "PresentacionNacionAuditoria", "Det_Importe", "PresentacionNacionAuditoriaDetalle",
+        "PresentacionNacionAuditoria", "Det_Importe", "Cab_FechaTopeRendicion",
+        "PresentacionNacionAuditoriaDetalle",
         "Pie_TotalDebitar",
         generada="""COALESCE(a.TipoExportacion, '') NOT IN ('Externo', 'Externa')
                     AND NOT EXISTS (
@@ -41,10 +43,11 @@ AUDITORIAS: dict[Canal, Auditoria] = {
                     )""",
     ),
     "ICBC": Auditoria(
-        "PresentacionIcbcAuditoria", "Det_MontoDebito", "PresentacionIcbcAuditoriaDetalle",
+        "PresentacionIcbcAuditoria", "Det_MontoDebito", "Cab_FechaVencimiento",
+        "PresentacionIcbcAuditoriaDetalle",
         "Pie_SumatoriaMontosIndividuales",
     ),
-    "COMERCIO": Auditoria("PresentacionComercioAuditoria", "Importe"),
+    "COMERCIO": Auditoria("PresentacionComercioAuditoria", "Importe", "FechaVencimiento"),
 }
 
 
@@ -70,9 +73,16 @@ def total_completo(campo: str) -> str:
 
 def cabeceras(canal: Canal, auditoria: Auditoria, por_numero: bool) -> str:
     """Normaliza una cabecera por número de archivo, también en auditorías planas."""
+    fecha_archivo = f"LTRIM(RTRIM(a.{auditoria.campo_fecha_impacto}))"
+    fecha_iso = fecha_archivo
+    if canal == "BAPRO":
+        # El archivo BAPRO guarda DDMMAAAA. Los demás canales guardan AAAAMMDD.
+        fecha_iso = f"SUBSTRING({fecha_archivo}, 5, 4) + SUBSTRING({fecha_archivo}, 3, 2) + LEFT({fecha_archivo}, 2)"
+    fecha = f"TRY_CONVERT(date, CASE WHEN LEN({fecha_archivo}) = 8 THEN {fecha_iso} END, 112)"
     if auditoria.tabla_detalle:
         campos = f"""
             a.Id AS IdAuditoria, a.NombreArchivo, a.FechaGeneracion, a.UsuarioId,
+            {fecha} AS FechaImpacto, CAST(NULL AS date) AS FechaImpactoHasta,
             a.TipoExportacion, a.TipoImporte,
             {entero('a.Pie_CantidadRegistros')} AS Registros,
             {entero(f'a.{auditoria.total}')} AS ImporteCentavos
@@ -82,6 +92,7 @@ def cabeceras(canal: Canal, auditoria: Auditoria, por_numero: bool) -> str:
         campos = f"""
             MIN(a.Id) AS IdAuditoria, MAX(a.NombreArchivo) AS NombreArchivo,
             MAX(a.FechaGeneracion) AS FechaGeneracion, MAX(a.UsuarioId) AS UsuarioId,
+            MIN({fecha}) AS FechaImpacto, NULLIF(MAX({fecha}), MIN({fecha})) AS FechaImpactoHasta,
             MAX(a.TipoExportacion) AS TipoExportacion, MAX(a.TipoImporte) AS TipoImporte,
             COUNT_BIG(*) AS Registros, {total_completo(f'a.{auditoria.importe}')} AS ImporteCentavos
         """
@@ -143,7 +154,8 @@ def listar_presentaciones(
     with cursor_coopya() as cursor:
         cursor.execute(f"""
             SELECT a.Canal AS canal, a.NroArchivo AS nro_archivo, a.NombreArchivo AS nombre_archivo,
-                   a.FechaGeneracion AS fecha_generacion, a.TipoExportacion AS tipo_exportacion,
+                   a.FechaGeneracion AS fecha_generacion, a.FechaImpacto AS fecha_impacto,
+                   a.FechaImpactoHasta AS fecha_impacto_hasta, a.TipoExportacion AS tipo_exportacion,
                    a.TipoImporte AS tipo_importe, a.Registros AS registros,
                    a.ImporteCentavos AS importe_centavos
             FROM ({origen}) a

@@ -25,6 +25,8 @@ interface Presentacion {
   nro_archivo: number;
   nombre_archivo: string | null;
   fecha_generacion: string | null;
+  fecha_impacto?: string | null;
+  fecha_impacto_hasta?: string | null;
   tipo_exportacion: string | null;
   tipo_importe: string | null;
   registros: number | null;
@@ -55,6 +57,12 @@ function fechaGeneracion(valor: string | null): string {
   if (!valor) return '—';
   const [fecha, hora] = valor.split('T');
   return `${fecha.split('-').reverse().join('/')} ${hora?.slice(0, 5) ?? ''}`.trim();
+}
+
+/** Muestra la fecha de barrido o el rango cuando un archivo incluye varias fechas. */
+function fechaImpacto(fila: Presentacion): string {
+  const fecha = fechaGeneracion(fila.fecha_impacto ?? null);
+  return fila.fecha_impacto_hasta ? `${fecha} al ${fechaGeneracion(fila.fecha_impacto_hasta)}` : fecha;
 }
 
 /** Presenta los conceptos del archivo con los nombres que usa el sistema. */
@@ -138,6 +146,7 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
       </div>
       <dl className="m-0 grid grid-cols-2 gap-3 border-y border-slate-200 bg-slate-50 p-4 text-sm">
         <div><dt className="text-slate-600">Generada el</dt><dd className="m-0 font-semibold">{fechaGeneracion(fila.fecha_generacion)}</dd></div>
+        <div><dt className="text-slate-600">Impacto / barrido</dt><dd className="m-0 font-semibold">{fechaImpacto(fila)}</dd></div>
         <div><dt className="text-slate-600">Modalidad</dt><dd className="m-0 font-semibold">{fila.tipo_exportacion || '—'}</dd></div>
         <div><dt className="text-slate-600">Tipo de importe</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
         <div><dt className="text-slate-600">Importe presentado</dt><dd className="m-0 font-semibold">{importe(fila.importe_centavos)}</dd></div>
@@ -297,6 +306,7 @@ export function PresentacionesReportePanel() {
               <thead><tr>
                 <th scope="col">Lista / Canal</th>
                 <th scope="col">Generación</th>
+                <th scope="col">Impacto / barrido</th>
                 <th scope="col">Registros</th>
                 <th scope="col">Importe</th>
               </tr></thead>
@@ -312,12 +322,13 @@ export function PresentacionesReportePanel() {
                         {fila.nombre_archivo && <p className="break-all">{fila.nombre_archivo}</p>}
                       </td>
                       <td>{fechaGeneracion(fila.fecha_generacion)}</td>
+                      <td>{fechaImpacto(fila)}</td>
                       <td className="reportes-numerico">{fila.registros == null ? '—' : numero.format(fila.registros)}</td>
                       <td className="reportes-numerico">{importe(fila.importe_centavos)}</td>
                     </tr>
                   );
                 })}
-                {!resultado.filas.length && <tr><td colSpan={4} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
+                {!resultado.filas.length && <tr><td colSpan={5} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
               </tbody>
             </table>
           </div>

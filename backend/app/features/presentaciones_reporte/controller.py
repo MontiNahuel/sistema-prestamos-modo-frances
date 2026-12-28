@@ -26,6 +26,8 @@ class Presentacion(BaseModel):
     nro_archivo: int
     nombre_archivo: str | None
     fecha_generacion: datetime | None
+    fecha_impacto: date | None
+    fecha_impacto_hasta: date | None
     tipo_exportacion: str | None
     tipo_importe: str | None
     registros: int | None
