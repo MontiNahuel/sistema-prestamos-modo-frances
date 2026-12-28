@@ -37,18 +37,26 @@ class PaginaPresentaciones(BaseModel):
     hay_siguiente: bool
 
 
-class TipoOrganismoDetalle(BaseModel):
-    tipo_id: int | None
+class GrupoOrganismo(BaseModel):
     nombre: str | None
     registros: int
     personas: int
     importe_centavos: int | None
 
 
+class TipoOrganismoDetalle(GrupoOrganismo):
+    tipo_id: int | None
+
+
+class OrganismoDetalle(GrupoOrganismo):
+    organismo_id: int | None
+
+
 class DetallePresentacion(BaseModel):
     operador: str | None
     personas: int
     tipos_organismo: list[TipoOrganismoDetalle]
+    organismos: list[OrganismoDetalle]
 
 
 def error_sql() -> HTTPException:

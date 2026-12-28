@@ -36,16 +36,18 @@ interface Pagina {
   hay_siguiente: boolean;
 }
 
+interface GrupoOrganismo {
+  nombre: string | null;
+  registros: number;
+  personas: number;
+  importe_centavos: number | null;
+}
+
 interface Detalle {
   operador: string | null;
   personas: number;
-  tipos_organismo: {
-    tipo_id: number | null;
-    nombre: string | null;
-    registros: number;
-    personas: number;
-    importe_centavos: number | null;
-  }[];
+  tipos_organismo: (GrupoOrganismo & { tipo_id: number | null })[];
+  organismos?: (GrupoOrganismo & { organismo_id: number | null })[];
 }
 
 /** Muestra la fecha de generación tal como quedó registrada en SQL. */
@@ -63,6 +65,42 @@ function tipoImporte(valor: string | null): string {
 /** Conserva la diferencia entre un importe de cero y un importe sin informar. */
 function importe(valor: number | null): string {
   return valor == null ? '—' : formatMoney(valor);
+}
+
+/** Muestra las personas, registros e importes agrupados en el detalle. */
+function TablaOrganismos({ grupos, columna, tituloId }: {
+  grupos: (GrupoOrganismo & { id: number | null })[];
+  columna: 'Tipo' | 'Organismo';
+  tituloId: string;
+}) {
+  return (
+    <div className="reportes-tabla" tabIndex={0} aria-labelledby={tituloId}>
+      <table>
+        <thead><tr>
+          <th scope="col">{columna}</th>
+          <th scope="col" className="reportes-numerico">Personas</th>
+          <th scope="col" className="reportes-numerico">Registros</th>
+          <th scope="col" className="reportes-numerico">Importe</th>
+        </tr></thead>
+        <tbody>
+          {grupos.map(grupo => (
+            <tr key={grupo.id ?? 'sin-identificar'}>
+              <td className="min-w-28 whitespace-normal">
+                {grupo.nombre?.trim() || (grupo.id == null ? `Sin ${columna.toLowerCase()} identificado` : `${columna} #${grupo.id}`)}
+                {columna === 'Organismo' && grupo.id != null && grupo.nombre?.trim() && (
+                  <span className="ml-1 whitespace-nowrap text-xs text-slate-600">#{grupo.id}</span>
+                )}
+              </td>
+              <td className="reportes-numerico">{numero.format(grupo.personas)}</td>
+              <td className="reportes-numerico">{numero.format(grupo.registros)}</td>
+              <td className="reportes-numerico">{importe(grupo.importe_centavos)}</td>
+            </tr>
+          ))}
+          {!grupos.length && <tr><td colSpan={4} className="reportes-sin-datos">Sin registros detallados.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 /** Carga el desglose al seleccionar una presentación. */
@@ -120,31 +158,27 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
         <>
           <div className="reportes-barra">
             <div>
-              <h3>Tipos de organismo</h3>
+              <h3 id="presentacion-tipos-titulo">Tipos de organismo</h3>
               <p>Según el tipo registrado actualmente en el padrón.</p>
             </div>
           </div>
-          <div className="reportes-tabla" tabIndex={0} aria-label="Desglose por tipo de organismo">
-            <table>
-              <thead><tr>
-                <th scope="col">Tipo</th>
-                <th scope="col" className="reportes-numerico">Personas</th>
-                <th scope="col" className="reportes-numerico">Registros</th>
-                <th scope="col" className="reportes-numerico">Importe</th>
-              </tr></thead>
-              <tbody>
-                {detalle.tipos_organismo.map(tipo => (
-                  <tr key={tipo.tipo_id ?? 'sin-tipo'}>
-                    <td className="min-w-28 whitespace-normal">{tipo.nombre?.trim() || (tipo.tipo_id == null ? 'Sin tipo identificado' : `Tipo #${tipo.tipo_id}`)}</td>
-                    <td className="reportes-numerico">{numero.format(tipo.personas)}</td>
-                    <td className="reportes-numerico">{numero.format(tipo.registros)}</td>
-                    <td className="reportes-numerico">{importe(tipo.importe_centavos)}</td>
-                  </tr>
-                ))}
-                {!detalle.tipos_organismo.length && <tr><td colSpan={4} className="reportes-sin-datos">Sin registros detallados.</td></tr>}
-              </tbody>
-            </table>
-          </div>
+          <TablaOrganismos
+            grupos={detalle.tipos_organismo.map(tipo => ({ ...tipo, id: tipo.tipo_id }))}
+            columna="Tipo"
+            tituloId="presentacion-tipos-titulo"
+          />
+          <section className="border-t-2 border-slate-200" aria-labelledby="presentacion-organismos-titulo">
+            <div className="reportes-barra">
+              <h3 id="presentacion-organismos-titulo">Organismos (TipoEnte)</h3>
+            </div>
+            {detalle.organismos ? (
+              <TablaOrganismos
+                grupos={detalle.organismos.map(organismo => ({ ...organismo, id: organismo.organismo_id }))}
+                columna="Organismo"
+                tituloId="presentacion-organismos-titulo"
+              />
+            ) : <p className="px-5 pb-4">Desglose por organismo no disponible.</p>}
+          </section>
         </>
       )}
     </aside>

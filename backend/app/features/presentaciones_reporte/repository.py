@@ -157,9 +157,9 @@ def listar_presentaciones(
 
 
 def obtener_detalle(canal: Canal, nro_archivo: int) -> dict | None:
-    """Resume los débitos por el tipo de organismo actual de cada persona."""
+    """Resume los débitos por tipo de organismo y por organismo del padrón."""
     auditoria = AUDITORIAS[canal]
-    tabla, enlace = auditoria.detalle
+    tabla, _ = auditoria.detalle
     cabecera = cabeceras(canal, auditoria, por_numero=True)
     with cursor_coopya() as cursor:
         cursor.execute(f"""
@@ -174,21 +174,32 @@ def obtener_detalle(canal: Canal, nro_archivo: int) -> dict | None:
         campo_vinculo = "IdAuditoria" if auditoria.tabla_detalle else "NroArchivo"
         valor_vinculo = cabecera_fila[0] if auditoria.tabla_detalle else nro_archivo
         cursor.execute(f"""
-            SELECT p.Tipo AS tipo_id, t.Nombre AS nombre,
+            SELECT GROUPING(p.Organismo) AS es_tipo,
+                   CASE WHEN GROUPING(p.Organismo) = 1 THEN p.Tipo ELSE p.Organismo END AS id,
+                   CASE WHEN GROUPING(p.Organismo) = 1 THEN t.Nombre ELSE o.Nombre END AS nombre,
                    COUNT_BIG(*) AS registros, COUNT_BIG(DISTINCT p.Id) AS personas,
                    {total_completo(f'd.{auditoria.importe}')} AS importe_centavos
             FROM dbo.{tabla} d
             LEFT JOIN dbo.Personas p ON p.Id = d.IdPersona
             LEFT JOIN dbo.TipoOrganismos t ON t.Id = p.Tipo
+            LEFT JOIN dbo.Organismos o ON o.Id = p.Organismo
             WHERE d.{campo_vinculo} = ?
-            GROUP BY p.Tipo, t.Nombre
-            ORDER BY COUNT_BIG(*) DESC, t.Nombre, p.Tipo
+            GROUP BY GROUPING SETS ((p.Tipo, t.Nombre), (p.Organismo, o.Nombre))
+            ORDER BY es_tipo DESC, registros DESC, nombre, id
         """, valor_vinculo)
         columnas = [columna[0] for columna in cursor.description]
-        tipos = [dict(zip(columnas, fila)) for fila in cursor.fetchall()]
+        tipos, organismos = [], []
+        for fila in cursor.fetchall():
+            grupo = dict(zip(columnas, fila))
+            codigo = grupo.pop("id")
+            if grupo.pop("es_tipo"):
+                tipos.append({"tipo_id": codigo, **grupo})
+            else:
+                organismos.append({"organismo_id": codigo, **grupo})
 
     return {
         "operador": cabecera_fila[1],
         "personas": sum(tipo["personas"] for tipo in tipos),
         "tipos_organismo": tipos,
+        "organismos": organismos,
     }
