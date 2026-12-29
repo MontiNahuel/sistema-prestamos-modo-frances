@@ -156,7 +156,7 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
         <div><dt className="text-slate-600">Impacto / barrido</dt><dd className="m-0 font-semibold">{fechaImpacto(fila)}</dd></div>
         <div><dt className="text-slate-600">Empresa</dt><dd className="m-0 font-semibold">{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</dd></div>
         <div><dt className="text-slate-600">Modalidad</dt><dd className="m-0 font-semibold">{fila.tipo_exportacion || '—'}</dd></div>
-        <div><dt className="text-slate-600">Tipo de importe</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
+        <div><dt className="text-slate-600">Tipo de lista</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
         <div><dt className="text-slate-600">Importe presentado</dt><dd className="m-0 font-semibold">{importe(fila.importe_centavos)}</dd></div>
         <div><dt className="text-slate-600">Registros</dt><dd className="m-0 font-semibold">{fila.registros == null ? '—' : numero.format(fila.registros)}</dd></div>
         {detalle && <>
@@ -330,6 +330,7 @@ export function PresentacionesReportePanel() {
               <thead><tr>
                 <th scope="col">Lista / Canal</th>
                 <th scope="col">Empresa</th>
+                <th scope="col">Tipo de lista</th>
                 <th scope="col">Generación</th>
                 <th scope="col">Impacto / barrido</th>
                 <th scope="col">Registros</th>
@@ -347,6 +348,7 @@ export function PresentacionesReportePanel() {
                         {fila.nombre_archivo && <p className="break-all">{fila.nombre_archivo}</p>}
                       </td>
                       <td>{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</td>
+                      <td className="whitespace-normal">{tipoImporte(fila.tipo_importe)}</td>
                       <td>{fechaGeneracion(fila.fecha_generacion)}</td>
                       <td>{fechaImpacto(fila)}</td>
                       <td className="reportes-numerico">{fila.registros == null ? '—' : numero.format(fila.registros)}</td>
@@ -354,7 +356,7 @@ export function PresentacionesReportePanel() {
                     </tr>
                   );
                 })}
-                {!resultado.filas.length && <tr><td colSpan={6} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
+                {!resultado.filas.length && <tr><td colSpan={7} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
               </tbody>
             </table>
           </div>
