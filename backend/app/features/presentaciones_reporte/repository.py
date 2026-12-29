@@ -18,6 +18,8 @@ class Auditoria:
     tabla_detalle: str | None = None
     total: str | None = None
     generada: str = "1 = 1"
+    campo_cuit_empresa: str | None = None
+    campo_nombre_empresa: str | None = None
 
     @property
     def detalle(self):
@@ -31,6 +33,8 @@ AUDITORIAS: dict[Canal, Auditoria] = {
     "BAPRO": Auditoria(
         "PresentacionBaproAuditoria", "Importe", "FechaVencimiento",
         generada="COALESCE(a.TipoExportacion, '') NOT IN ('Externo', 'Externa')",
+        campo_cuit_empresa="CuitEmpresa",
+        campo_nombre_empresa="NombreEmpresa",
     ),
     "NACION": Auditoria(
         "PresentacionNacionAuditoria", "Det_Importe", "Cab_FechaTopeRendicion",
@@ -46,9 +50,22 @@ AUDITORIAS: dict[Canal, Auditoria] = {
         "PresentacionIcbcAuditoria", "Det_MontoDebito", "Cab_FechaVencimiento",
         "PresentacionIcbcAuditoriaDetalle",
         "Pie_SumatoriaMontosIndividuales",
+        campo_cuit_empresa="Cab_CuitOriginante",
     ),
     "COMERCIO": Auditoria("PresentacionComercioAuditoria", "Importe", "FechaVencimiento"),
 }
+
+
+# El CUIT de la auditoría identifica a la empresa aunque el archivo lleve otro nombre.
+EMPRESA_POR_CUIT = """
+    LEFT JOIN (
+        SELECT LTRIM(RTRIM(e.Cuit)) AS Cuit,
+               COALESCE(MAX(CASE WHEN e.Activo = 1 THEN NULLIF(LTRIM(RTRIM(e.Empresa)), '') END),
+                        MAX(NULLIF(LTRIM(RTRIM(e.Empresa)), ''))) AS Nombre
+        FROM dbo.Empresas e
+        GROUP BY LTRIM(RTRIM(e.Cuit))
+    ) empresa ON empresa.Cuit = a.EmpresaCuit
+"""
 
 
 @contextmanager
@@ -79,10 +96,18 @@ def cabeceras(canal: Canal, auditoria: Auditoria, por_numero: bool) -> str:
         # El archivo BAPRO guarda DDMMAAAA. Los demás canales guardan AAAAMMDD.
         fecha_iso = f"SUBSTRING({fecha_archivo}, 5, 4) + SUBSTRING({fecha_archivo}, 3, 2) + LEFT({fecha_archivo}, 2)"
     fecha = f"TRY_CONVERT(date, CASE WHEN LEN({fecha_archivo}) = 8 THEN {fecha_iso} END, 112)"
+    cuit = "CAST(NULL AS varchar(11))"
+    if auditoria.campo_cuit_empresa:
+        valor = f"LTRIM(RTRIM(a.{auditoria.campo_cuit_empresa}))"
+        cuit = f"CASE WHEN LEN({valor}) = 11 AND {valor} NOT LIKE '%[^0-9]%' THEN {valor} END"
+    nombre_empresa = "CAST(NULL AS varchar(200))"
+    if auditoria.campo_nombre_empresa:
+        nombre_empresa = f"NULLIF(LTRIM(RTRIM(a.{auditoria.campo_nombre_empresa})), '')"
     if auditoria.tabla_detalle:
         campos = f"""
             a.Id AS IdAuditoria, a.NombreArchivo, a.FechaGeneracion, a.UsuarioId,
             {fecha} AS FechaImpacto, CAST(NULL AS date) AS FechaImpactoHasta,
+            {cuit} AS EmpresaCuit, {nombre_empresa} AS EmpresaNombre,
             a.TipoExportacion, a.TipoImporte,
             {entero('a.Pie_CantidadRegistros')} AS Registros,
             {entero(f'a.{auditoria.total}')} AS ImporteCentavos
@@ -93,6 +118,8 @@ def cabeceras(canal: Canal, auditoria: Auditoria, por_numero: bool) -> str:
             MIN(a.Id) AS IdAuditoria, MAX(a.NombreArchivo) AS NombreArchivo,
             MAX(a.FechaGeneracion) AS FechaGeneracion, MAX(a.UsuarioId) AS UsuarioId,
             MIN({fecha}) AS FechaImpacto, NULLIF(MAX({fecha}), MIN({fecha})) AS FechaImpactoHasta,
+            CASE WHEN MIN({cuit}) = MAX({cuit}) THEN MAX({cuit}) END AS EmpresaCuit,
+            CASE WHEN MIN({cuit}) = MAX({cuit}) THEN MAX({nombre_empresa}) END AS EmpresaNombre,
             MAX(a.TipoExportacion) AS TipoExportacion, MAX(a.TipoImporte) AS TipoImporte,
             COUNT_BIG(*) AS Registros, {total_completo(f'a.{auditoria.importe}')} AS ImporteCentavos
         """
@@ -115,9 +142,14 @@ def listar_presentaciones(
     tipo_organismo_id: int | None,
     offset: int,
     limite: int,
+    empresa_cuit: str | None = None,
 ) -> tuple[list[dict], bool]:
     """Filtra cabeceras completas y devuelve una página en orden de generación."""
     canales = [canal] if canal else list(AUDITORIAS)
+    if empresa_cuit:
+        canales = [codigo for codigo in canales if AUDITORIAS[codigo].campo_cuit_empresa]
+        if not canales:
+            return [], False
     bloques = []
     parametros = []
     for codigo in canales:
@@ -139,6 +171,9 @@ def listar_presentaciones(
         bloques.append(sql)
 
     condiciones = []
+    if empresa_cuit:
+        condiciones.append("a.EmpresaCuit = ?")
+        parametros.append(empresa_cuit)
     if archivo and archivo.strip():
         condiciones.append("CHARINDEX(?, a.NombreArchivo) > 0")
         parametros.append(archivo.strip())
@@ -156,9 +191,11 @@ def listar_presentaciones(
             SELECT a.Canal AS canal, a.NroArchivo AS nro_archivo, a.NombreArchivo AS nombre_archivo,
                    a.FechaGeneracion AS fecha_generacion, a.FechaImpacto AS fecha_impacto,
                    a.FechaImpactoHasta AS fecha_impacto_hasta, a.TipoExportacion AS tipo_exportacion,
+                   a.EmpresaCuit AS empresa_cuit, COALESCE(empresa.Nombre, a.EmpresaNombre) AS empresa_nombre,
                    a.TipoImporte AS tipo_importe, a.Registros AS registros,
                    a.ImporteCentavos AS importe_centavos
             FROM ({origen}) a
+            {EMPRESA_POR_CUIT}
             {where}
             ORDER BY a.FechaGeneracion DESC, a.Canal, a.NroArchivo DESC
             OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
@@ -166,6 +203,30 @@ def listar_presentaciones(
         columnas = [columna[0] for columna in cursor.description]
         filas = cursor.fetchall()
     return [dict(zip(columnas, fila)) for fila in filas[:limite]], len(filas) > limite
+
+
+def listar_empresas_presentadas() -> list[dict]:
+    """Lista los CUIT registrados en las presentaciones y sus nombres de catálogo."""
+    bloques = [
+        cabeceras(canal, auditoria, por_numero=False)
+        for canal, auditoria in AUDITORIAS.items()
+        if auditoria.campo_cuit_empresa
+    ]
+    origen = " UNION ALL ".join(bloques)
+    with cursor_coopya() as cursor:
+        cursor.execute(f"""
+            WITH empresas_presentadas AS (
+                SELECT EmpresaCuit, MAX(EmpresaNombre) AS EmpresaNombre
+                FROM ({origen}) archivos
+                WHERE EmpresaCuit IS NOT NULL
+                GROUP BY EmpresaCuit
+            )
+            SELECT a.EmpresaCuit, COALESCE(empresa.Nombre, a.EmpresaNombre) AS Nombre
+            FROM empresas_presentadas a
+            {EMPRESA_POR_CUIT}
+            ORDER BY Nombre, a.EmpresaCuit
+        """)
+        return [{"cuit": cuit, "nombre": nombre} for cuit, nombre in cursor.fetchall()]
 
 
 def obtener_detalle(canal: Canal, nro_archivo: int) -> dict | None:

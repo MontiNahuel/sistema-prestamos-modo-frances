@@ -12,7 +12,7 @@ const CANALES = {
   ICBC: 'ICBC',
   COMERCIO: 'Comercio',
 };
-const SIN_FILTROS = { canal: '', nro_archivo: '', archivo: '', desde: '', hasta: '', tipo_organismo_id: '' };
+const SIN_FILTROS = { canal: '', empresa_cuit: '', nro_archivo: '', archivo: '', desde: '', hasta: '', tipo_organismo_id: '' };
 const numero = new Intl.NumberFormat('es-AR');
 const tiposImporte: Record<string, string> = {
   CuotaSocial: 'Cuota social',
@@ -27,10 +27,17 @@ interface Presentacion {
   fecha_generacion: string | null;
   fecha_impacto?: string | null;
   fecha_impacto_hasta?: string | null;
+  empresa_cuit?: string | null;
+  empresa_nombre?: string | null;
   tipo_exportacion: string | null;
   tipo_importe: string | null;
   registros: number | null;
   importe_centavos: number | null;
+}
+
+interface EmpresaPresentada {
+  cuit: string;
+  nombre: string | null;
 }
 
 interface Pagina {
@@ -147,6 +154,7 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
       <dl className="m-0 grid grid-cols-2 gap-3 border-y border-slate-200 bg-slate-50 p-4 text-sm">
         <div><dt className="text-slate-600">Generada el</dt><dd className="m-0 font-semibold">{fechaGeneracion(fila.fecha_generacion)}</dd></div>
         <div><dt className="text-slate-600">Impacto / barrido</dt><dd className="m-0 font-semibold">{fechaImpacto(fila)}</dd></div>
+        <div><dt className="text-slate-600">Empresa</dt><dd className="m-0 font-semibold">{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</dd></div>
         <div><dt className="text-slate-600">Modalidad</dt><dd className="m-0 font-semibold">{fila.tipo_exportacion || '—'}</dd></div>
         <div><dt className="text-slate-600">Tipo de importe</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
         <div><dt className="text-slate-600">Importe presentado</dt><dd className="m-0 font-semibold">{importe(fila.importe_centavos)}</dd></div>
@@ -202,6 +210,8 @@ export function PresentacionesReportePanel() {
   const [seleccion, setSeleccion] = useState<Presentacion | null>(null);
   const [tipos, setTipos] = useState<TipoOrganismoItem[]>([]);
   const [errorTipos, setErrorTipos] = useState(false);
+  const [empresas, setEmpresas] = useState<EmpresaPresentada[]>([]);
+  const [errorEmpresas, setErrorEmpresas] = useState(false);
   const [error, setError] = useState('');
   const [errorRango, setErrorRango] = useState('');
 
@@ -210,6 +220,9 @@ export function PresentacionesReportePanel() {
     listarTiposOrganismo(control.signal)
       .then(datos => { if (!control.signal.aborted) setTipos(datos); })
       .catch(() => { if (!control.signal.aborted) setErrorTipos(true); });
+    apiClient<EmpresaPresentada[]>(`${BASE}/empresas`, { signal: control.signal })
+      .then(datos => { if (!control.signal.aborted) setEmpresas(datos); })
+      .catch(() => { if (!control.signal.aborted) setErrorEmpresas(true); });
     return () => control.abort();
   }, []);
 
@@ -263,6 +276,16 @@ export function PresentacionesReportePanel() {
             {Object.entries(CANALES).map(([codigo, nombre]) => <option key={codigo} value={codigo}>{nombre}</option>)}
           </select>
         </label>
+        <label>Empresa
+          <select value={filtros.empresa_cuit} disabled={!empresas.length} onChange={e => cambiarFiltro('empresa_cuit', e.target.value)}>
+            <option value="">Todas</option>
+            {empresas.map(empresa => (
+              <option key={empresa.cuit} value={empresa.cuit}>
+                {empresa.nombre ? `${empresa.nombre} · ${empresa.cuit}` : empresa.cuit}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>Desde
           <input type="date" value={filtros.desde} onChange={e => cambiarFiltro('desde', e.target.value)} />
         </label>
@@ -286,6 +309,7 @@ export function PresentacionesReportePanel() {
           Limpiar
         </button>
       </form>
+      {errorEmpresas && <div className="reportes-advertencia" role="status">No se pudo cargar el filtro por empresa.</div>}
       {errorTipos && <div className="reportes-advertencia" role="status">No se pudo cargar el filtro por tipo de organismo.</div>}
       {errorRango && <div className="reportes-error" role="alert">{errorRango}</div>}
       {error && <div className="reportes-error" role="alert">
@@ -305,6 +329,7 @@ export function PresentacionesReportePanel() {
             <table>
               <thead><tr>
                 <th scope="col">Lista / Canal</th>
+                <th scope="col">Empresa</th>
                 <th scope="col">Generación</th>
                 <th scope="col">Impacto / barrido</th>
                 <th scope="col">Registros</th>
@@ -321,6 +346,7 @@ export function PresentacionesReportePanel() {
                         </button>
                         {fila.nombre_archivo && <p className="break-all">{fila.nombre_archivo}</p>}
                       </td>
+                      <td>{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</td>
                       <td>{fechaGeneracion(fila.fecha_generacion)}</td>
                       <td>{fechaImpacto(fila)}</td>
                       <td className="reportes-numerico">{fila.registros == null ? '—' : numero.format(fila.registros)}</td>
@@ -328,7 +354,7 @@ export function PresentacionesReportePanel() {
                     </tr>
                   );
                 })}
-                {!resultado.filas.length && <tr><td colSpan={5} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
+                {!resultado.filas.length && <tr><td colSpan={6} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
               </tbody>
             </table>
           </div>

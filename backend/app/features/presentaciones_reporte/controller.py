@@ -9,7 +9,12 @@ from pydantic import BaseModel
 import pyodbc
 
 from app.features.auth.controller import obtener_perfil_verificado
-from app.features.presentaciones_reporte.repository import Canal, listar_presentaciones, obtener_detalle
+from app.features.presentaciones_reporte.repository import (
+    Canal,
+    listar_empresas_presentadas,
+    listar_presentaciones,
+    obtener_detalle,
+)
 
 router = APIRouter(
     prefix="/reportes/presentaciones",
@@ -29,6 +34,8 @@ class Presentacion(BaseModel):
     fecha_impacto: date | None
     fecha_impacto_hasta: date | None
     tipo_exportacion: str | None
+    empresa_cuit: str | None
+    empresa_nombre: str | None
     tipo_importe: str | None
     registros: int | None
     importe_centavos: int | None
@@ -37,6 +44,11 @@ class Presentacion(BaseModel):
 class PaginaPresentaciones(BaseModel):
     filas: list[Presentacion]
     hay_siguiente: bool
+
+
+class EmpresaPresentada(BaseModel):
+    cuit: str
+    nombre: str | None
 
 
 class GrupoOrganismo(BaseModel):
@@ -77,6 +89,7 @@ def listar(
     tipo_organismo_id: NumeroSql = None,
     offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
     limite: Annotated[int, Query(ge=1, le=100)] = 50,
+    empresa_cuit: Annotated[str | None, Query(pattern=r"^[0-9]{11}$")] = None,
 ):
     """Lista presentaciones generadas en SQL según los filtros aplicados."""
     if desde and hasta and desde > hasta:
@@ -84,10 +97,20 @@ def listar(
     try:
         filas, hay_siguiente = listar_presentaciones(
             canal, nro_archivo, archivo, desde, hasta, tipo_organismo_id, offset, limite,
+            empresa_cuit=empresa_cuit,
         )
     except (pyodbc.Error, RuntimeError):
         raise error_sql() from None
     return PaginaPresentaciones(filas=filas, hay_siguiente=hay_siguiente)
+
+
+@router.get("/empresas", response_model=list[EmpresaPresentada])
+def empresas():
+    """Devuelve las empresas identificadas en las listas del reporte."""
+    try:
+        return listar_empresas_presentadas()
+    except (pyodbc.Error, RuntimeError):
+        raise error_sql() from None
 
 
 @router.get("/{canal}/{nro_archivo}", response_model=DetallePresentacion)
