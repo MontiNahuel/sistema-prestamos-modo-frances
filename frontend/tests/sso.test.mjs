@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   armarUrlSistemaCentral,
   extraerTokenSsoDeUrl,
+  leerPaseSso,
 } from '../src/utils/ssoHelpers.ts';
 
 test('extraerTokenSsoDeUrl extrae token de query y preserva otros parámetros en la URL limpia', () => {
@@ -33,4 +34,15 @@ test('armarUrlSistemaCentral normaliza base y adjunta ruta /Principal/Inicio/{to
     armarUrlSistemaCentral(undefined, ''),
     'https://app.coopya.com.ar/'
   );
+});
+
+test('leerPaseSso exige el pase y el sistema de origen', () => {
+  assert.deepEqual(leerPaseSso('#ticket=abc-_1&origen=ticketera'), { ticket: 'abc-_1', origen: 'ticketera' });
+  assert.equal(leerPaseSso('#ticket=abc'), null);
+  assert.equal(leerPaseSso('#origen=ticketera'), null);
+  assert.equal(leerPaseSso(''), null);
+});
+
+test('el pase de otro sistema no se confunde con el token del central', () => {
+  assert.deepEqual(extraerTokenSsoDeUrl('', '#ticket=abc&origen=ticketera', '/sso'), { token: null, nuevaUrl: null });
 });

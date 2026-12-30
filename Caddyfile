@@ -39,7 +39,7 @@
 		@assets path /assets/*
 		header @assets Cache-Control "public, max-age=31536000, immutable"
 
-		@no_cache path / /index.html /sw.js /service-worker.js /manifest.json /manifest.webmanifest
+		@no_cache path / /sso /index.html /sw.js /service-worker.js /manifest.json /manifest.webmanifest
 		header @no_cache Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
 
 		try_files {path} /index.html

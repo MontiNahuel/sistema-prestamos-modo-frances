@@ -22,6 +22,7 @@ import { AuditoriaPanel } from './components/auditoria/AuditoriaPanel';
 import { PresentacionesBaproPanel } from './components/presentaciones_bapro/PresentacionesBaproPanel';
 import { RespuestasPanel } from './features/respuestas/RespuestasPanel';
 import { PresentacionesBnaPanel } from './components/presentaciones_bna/PresentacionesBnaPanel';
+import { EntradaSso } from './components/auth/EntradaSso';
 import { getPerfilActual } from './services/api/authApi';
 import { ApiError } from './services/api/client';
 import { UserProfile } from './types/auth';
@@ -40,6 +41,8 @@ import { simularPrestamo } from './services/api/simuladorApi';
 import { CheckCircleIcon, FileTextIcon } from './components/common/Icons';
 
 export default function App() {
+  // Va antes del estado `token`: quien llega con un pase todavía no tiene sesión acá
+  const [entrandoPorSso, setEntrandoPorSso] = useState(() => window.location.pathname === '/sso');
   const [token, setToken] = useState<string>(() => {
     const sso = extraerTokenSsoDeUrl(
       window.location.search,
@@ -60,7 +63,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || entrandoPorSso) return;
     let cancelado = false;
     getPerfilActual()
       .then((p) => {
@@ -81,7 +84,7 @@ export default function App() {
     return () => {
       cancelado = true;
     };
-  }, [token]);
+  }, [token, entrandoPorSso]);
 
   const perfilActivo = token ? perfil : null;
   const sistemaCentralUrl = armarUrlSistemaCentral(
@@ -270,6 +273,23 @@ export default function App() {
     invalidarSimulacion();
     setPrestamoOtorgadoExito(nuevo);
   };
+
+  if (entrandoPorSso) {
+    return (
+      <EntradaSso
+        onIngreso={(nuevo) => {
+          handleLoginSuccess(nuevo);
+          setEntrandoPorSso(false);
+        }}
+        onError={(mensaje) => {
+          // Cierra la sesión anterior: nadie sigue trabajando con el usuario de otra persona
+          handleLogout();
+          setAuthError(mensaje);
+          setEntrandoPorSso(false);
+        }}
+      />
+    );
+  }
 
   // Si no está autenticado, mostramos el login
   if (!token) {

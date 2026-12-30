@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     SSO_SECRET: str = ""
     MASIVOS_BASE_URL: str = ""
     SSO_ISSUER: str = ""
+
+    # Salto a la Ticketera. Vacío = deshabilitado. El secreto es propio: no reutilizar SSO_SECRET.
+    SSO_TICKETERA_URL: str = ""
+    SSO_TICKETERA_SECRET: str = ""
     
     # Integración con Monolito (CoopYa)
     COOPYA_BASE_URL: str = "https://app.coopya.com.ar"

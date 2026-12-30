@@ -49,6 +49,14 @@ export function extraerTokenSsoDeUrl(
   return { token: tokenEncontrado, nuevaUrl };
 }
 
+/** Lee el pase que trae quien salta desde otro sistema: `/sso#ticket=…&origen=…`. */
+export function leerPaseSso(hash: string): { ticket: string; origen: string } | null {
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const ticket = params.get('ticket');
+  const origen = params.get('origen');
+  return ticket && origen ? { ticket, origen } : null;
+}
+
 export function armarUrlSistemaCentral(baseUrl?: string | null, token?: string | null): string {
   const baseLimpia = (baseUrl || DEFAULT_SISTEMA_CENTRAL_URL).trim().replace(/\/+$/, '');
   const tokenLimpio = normalizarToken(token || null);

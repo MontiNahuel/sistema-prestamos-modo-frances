@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 from app.features.auth.controller import router as auth_router
+from app.features.sso.controller import router as sso_router
 from app.features.personas.controller import router as personas_router
 from app.features.simulaciones.controller import router as simulaciones_router
 from app.features.motores.controller import router as motores_router
@@ -23,6 +24,7 @@ from app.features.imputaciones.historial_controller import router as historial_i
 router = APIRouter()
 
 router.include_router(auth_router)
+router.include_router(sso_router)
 router.include_router(personas_router)
 router.include_router(simulaciones_router)
 router.include_router(motores_router)
