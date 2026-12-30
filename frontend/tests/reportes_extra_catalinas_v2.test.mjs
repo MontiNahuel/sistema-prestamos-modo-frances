@@ -44,6 +44,7 @@ test('TIPOS_REPORTE_EXTRA expone Catalinas, Amsesa e impagos en el selector', ()
       'catalinas-lotes',
       'amsesa-personas',
       'impagos',
+      'catalinas-control-multiple',
     ]
   );
 });

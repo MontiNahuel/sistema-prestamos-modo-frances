@@ -13,6 +13,10 @@ import type {
   CatalinasConciliacionResponse,
 } from './catalinasConciliacion';
 import type {
+  CatalinasControlMultipleRequestPayload,
+  CatalinasControlMultipleResponse,
+} from './catalinasControlMultiple';
+import type {
   CatalinasControlSimpleRequestPayload,
   CatalinasControlSimpleResponse,
 } from './catalinasControlSimple';
@@ -62,6 +66,19 @@ export async function controlarExcelSimpleCatalinas(
 ): Promise<CatalinasControlSimpleResponse> {
   return apiClient<CatalinasControlSimpleResponse>(
     '/api/v1/reportes-extra/catalinas-control-simple',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+/** Ejecuta el reporte 08: control de varios Excel en una sola corrida. */
+export async function controlarExcelMultipleCatalinas(
+  payload: CatalinasControlMultipleRequestPayload
+): Promise<CatalinasControlMultipleResponse> {
+  return apiClient<CatalinasControlMultipleResponse>(
+    '/api/v1/reportes-extra/catalinas-control-multiple',
     {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -7,7 +7,8 @@ export type TipoReporteExtra =
   | 'catalinas-control-simple'
   | 'catalinas-lotes'
   | 'amsesa-personas'
-  | 'impagos';
+  | 'impagos'
+  | 'catalinas-control-multiple';
 
 export interface DefinicionReporteExtra {
   id: TipoReporteExtra;
@@ -64,6 +65,13 @@ export const TIPOS_REPORTE_EXTRA: DefinicionReporteExtra[] = [
     titulo: 'Listado de impagos',
     descripcion: 'Consulta los impagos e impagos manuales registrados por préstamo y cuota.',
     origen: 'Oracle DB (prestaprod)',
+  },
+  {
+    id: 'catalinas-control-multiple',
+    titulo: 'Control Múltiple Excel Catalinas (Imputar / Revisar)',
+    descripcion:
+      'Controla varios Excel en una sola corrida y separa lo que ya se puede imputar (con CSV) de lo que hay que revisar a ojo.',
+    origen: 'Excel + Oracle Cobros (solo lectura)',
   },
 ];
 

@@ -6,6 +6,7 @@ import '../reportes/reportes.css';
 import { AmsesaPersonasView } from './AmsesaPersonasView';
 import { CatalinasCarteraView } from './CatalinasCarteraView';
 import { CatalinasConciliacionView } from './CatalinasConciliacionView';
+import { CatalinasControlMultipleView } from './CatalinasControlMultipleView';
 import { CatalinasControlSimpleView } from './CatalinasControlSimpleView';
 import { CatalinasLotesView } from './CatalinasLotesView';
 import { ImpagosView } from './ImpagosView';
@@ -277,6 +278,10 @@ export function ReportesExtraPanel() {
       )}
 
       {tipoReporte === 'impagos' && <ImpagosView selectorReporte={selectorReporte} />}
+
+      {tipoReporte === 'catalinas-control-multiple' && (
+        <CatalinasControlMultipleView selectorReporte={selectorReporte} />
+      )}
 
       {tipoReporte === 'catalinas-cobros' && error && <div className="reportes-error">{error}</div>}
 

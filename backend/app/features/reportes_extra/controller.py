@@ -18,6 +18,11 @@ from app.features.reportes_extra.catalinas_cartera_service import CatalinasCarte
 from app.features.reportes_extra.catalinas_conciliacion_service import (
     CatalinasConciliacionService,
 )
+from app.features.reportes_extra.catalinas_control_multiple_service import (
+    CatalinasControlMultipleRequest,
+    CatalinasControlMultipleResponse,
+    CatalinasControlMultipleService,
+)
 from app.features.reportes_extra.catalinas_control_simple_service import (
     CatalinasControlSimpleRequest,
     CatalinasControlSimpleResponse,
@@ -71,6 +76,11 @@ def get_catalinas_control_simple_service() -> CatalinasControlSimpleService:
     return CatalinasControlSimpleService()
 
 
+def get_catalinas_control_multiple_service() -> CatalinasControlMultipleService:
+    """Instancia el servicio del Reporte 08 (Control Multiple Excel Catalinas)."""
+    return CatalinasControlMultipleService()
+
+
 def get_catalinas_lotes_service() -> CatalinasLotesService:
     """Instancia el servicio del Reporte 05 (Auditoria de Lotes Huarpes)."""
     return CatalinasLotesService()
@@ -115,6 +125,19 @@ def controlar_excel_simple_catalinas(
 ) -> CatalinasControlSimpleResponse:
     """Control binario (Cobrado / No cobrado + error de cobrodetalle) sobre un unico Excel."""
     return service.controlar_excel(req)
+
+
+@router.post(
+    "/catalinas-control-multiple",
+    response_model=CatalinasControlMultipleResponse,
+    dependencies=[Depends(obtener_perfil_verificado)],
+)
+def controlar_excel_multiple_catalinas(
+    req: CatalinasControlMultipleRequest,
+    service: CatalinasControlMultipleService = Depends(get_catalinas_control_multiple_service),
+) -> CatalinasControlMultipleResponse:
+    """Control de varios Excel en una sola corrida: cobrado, imputable o para revisar."""
+    return service.controlar(req)
 
 
 @router.post("/catalinas-lotes", response_model=CatalinasLotesResponse)
