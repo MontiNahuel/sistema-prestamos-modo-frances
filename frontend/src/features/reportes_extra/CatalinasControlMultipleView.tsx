@@ -6,19 +6,25 @@ import {
   FILTROS_MULTIPLE_INICIALES,
   TITULO_AVISO,
   TITULO_GRUPO,
+  armarRegistro,
+  claveFila,
   construirTablaGrupo,
   detectarRepetidasEntreArchivos,
+  enCsvSinAplicar,
   esExcelDeCarpeta,
+  etiquetaEstadoMultiple,
   filasParaCsv,
   filtrarFilasMultiple,
   integrarLotes,
   nombreExportacion,
+  pagoDudoso,
   relacionCuotaHaber,
   resumirAvisos,
 } from './catalinasControlMultiple';
 import type {
   CatalinasControlMultipleResponse,
   EstadoFiltroMultiple,
+  FilaControlMultiple,
   FiltroAviso,
   FiltrosControlMultiple,
   GrupoControlMultiple,
@@ -26,11 +32,14 @@ import type {
 import {
   construirCsvImputacionCatalinas,
   descargarCsvTexto,
-  etiquetaEstadoControlSimple,
 } from './catalinasControlSimple';
 import { leerArchivoRendicionCatalinas } from './catalinasExcelParser';
 import type { LoteExcelCargado } from './catalinasExcelParser';
-import { controlarExcelMultipleCatalinas } from './reportesExtraApi';
+import {
+  anularImputacionesCatalinas,
+  controlarExcelMultipleCatalinas,
+  registrarImputacionesCatalinas,
+} from './reportesExtraApi';
 
 const POR_PAGINA = 50;
 const GRUPOS: GrupoControlMultiple[] = ['IMPUTABLE', 'REVISAR', 'COBRADO'];
@@ -74,8 +83,12 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
   const [exportando, setExportando] = useState(false);
   const [avisos, setAvisos] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
+  const [aviso, setAviso] = useState<string | null>(null);
+  // Filas ya confirmadas o descartadas: el cálculo se actualiza recién al volver a controlar.
+  const [resueltas, setResueltas] = useState<Set<string>>(new Set());
 
-  const ocupado = leyendo || consultando;
+  const ocupado = leyendo || consultando || guardando;
 
   const cambiarFiltros = (cambio: Partial<FiltrosControlMultiple>) => {
     setFiltros((prev) => ({ ...prev, ...cambio }));
@@ -85,6 +98,8 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
   const cambiarLotes = (siguientes: LoteExcelCargado[]) => {
     setLotes(siguientes);
     setRespuesta(null);
+    setAviso(null);
+    setResueltas(new Set());
     setFiltros(FILTROS_MULTIPLE_INICIALES);
     setPagina(1);
   };
@@ -122,9 +137,8 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
     setError(null);
   };
 
-  const ejecutarControl = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (lotes.length === 0 || ocupado) return;
+  const ejecutarControl = async (conservarFiltros = false) => {
+    if (lotes.length === 0) return;
     const pct = Number(toleranciaPorcentaje.replace(',', '.'));
     if (!toleranciaPorcentaje.trim() || !Number.isFinite(pct) || pct < 0 || pct > 100) {
       setError('El porcentaje flexible debe estar entre 0 y 100.');
@@ -140,8 +154,11 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
         tolerancia_pct: Number((pct / 100).toFixed(4)),
       });
       setRespuesta(data);
-      const hayImputables = data.filas.some((f) => f.grupo === 'IMPUTABLE');
-      setFiltros({ ...FILTROS_MULTIPLE_INICIALES, grupo: hayImputables ? 'IMPUTABLE' : 'todos' });
+      setResueltas(new Set());
+      if (!conservarFiltros) {
+        const hayImputables = data.filas.some((f) => f.grupo === 'IMPUTABLE');
+        setFiltros({ ...FILTROS_MULTIPLE_INICIALES, grupo: hayImputables ? 'IMPUTABLE' : 'todos' });
+      }
       setPagina(1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudieron controlar los Excel contra Oracle.');
@@ -157,6 +174,24 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
   );
   const csv = useMemo(() => filasParaCsv(filasFiltradas), [filasFiltradas]);
   const avisosPartes = useMemo(() => resumirAvisos(respuesta?.filas ?? []), [respuesta]);
+  const pagosAConfirmar = (respuesta?.filas ?? []).filter(
+    (f) => pagoDudoso(f) && !resueltas.has(claveFila(f))
+  );
+  const pagosALaVista = filasFiltradas.filter(
+    (f) => f.pago_a_confirmar && !resueltas.has(claveFila(f))
+  );
+  // Las cobradas en otro período también se pueden guardar, para que otro Excel no tome su pago.
+  const sinGuardar = (respuesta?.filas ?? []).filter(
+    (f) => f.pago_a_confirmar && f.grupo === 'COBRADO' && !resueltas.has(claveFila(f))
+  );
+  const puedeConfirmar =
+    pagosALaVista.length > 0 &&
+    (filtros.estado === 'PAGO_A_CONFIRMAR' ||
+      filtros.estado === 'OTRO_PERIODO' ||
+      filtros.busqueda.trim() !== '');
+  const enCsv = (respuesta?.filas ?? []).filter(enCsvSinAplicar);
+  const verEstado = (estado: EstadoFiltroMultiple) =>
+    cambiarFiltros({ ...FILTROS_MULTIPLE_INICIALES, estado });
   const csvConAviso = csv.filas.filter((f) => f.aviso).length;
   const verAvisos = (aviso: FiltroAviso) => cambiarFiltros({ ...FILTROS_MULTIPLE_INICIALES, aviso });
   const totalCsv = respuesta
@@ -175,12 +210,75 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
   const totalFilas = lotes.reduce((acc, l) => acc + l.cantidadFilas, 0);
   const totalImporte = lotes.reduce((acc, l) => acc + l.importeTotal, 0);
 
-  const exportarCsv = () => {
-    if (csv.filas.length === 0) return;
-    descargarCsvTexto(
-      construirCsvImputacionCatalinas(csv.filas),
-      `${nombreExportacion('imputacion_catalinas', csv.filas, new Date())}.csv`
-    );
+  const exportarCsv = async () => {
+    if (csv.filas.length === 0 || ocupado) return;
+    const filas = csv.filas;
+    setGuardando(true);
+    setError(null);
+    try {
+      // Primero se registra: si otra persona ya bajó alguna de estas filas, no hay CSV.
+      const { operacion } = await registrarImputacionesCatalinas(armarRegistro('CSV', filas));
+      try {
+        descargarCsvTexto(
+          construirCsvImputacionCatalinas(filas),
+          `${nombreExportacion('imputacion_catalinas', filas, new Date())}.csv`
+        );
+      } catch (err) {
+        await anularImputacionesCatalinas(operacion);
+        throw err;
+      }
+      setAviso(`CSV descargado: ${cantidad(filas.length)} en el historial. No se vuelven a proponer.`);
+      await ejecutarControl();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar la imputación; no se descargó el CSV.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const resolverPagos = async (origen: 'CONFIRMADA' | 'DESCARTADA', filas: FilaControlMultiple[]) => {
+    if (filas.length === 0 || ocupado) return;
+    const pregunta =
+      origen === 'CONFIRMADA'
+        ? `¿Confirmás que ${cantidad(filas.length)} ya se ${filas.length === 1 ? 'pagó' : 'pagaron'} con el pago que se muestra? No se van a imputar.`
+        : 'Si el pago no es de esta fila, se va a poder imputar en otra cuota. ¿Descartar el pago?';
+    if (!window.confirm(pregunta)) return;
+    setGuardando(true);
+    setError(null);
+    try {
+      await registrarImputacionesCatalinas(armarRegistro(origen, filas));
+      setResueltas((prev) => new Set([...prev, ...filas.map(claveFila)]));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar en el historial.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const anularOperacion = async (fila: FilaControlMultiple) => {
+    if (!fila.imputacion || ocupado) return;
+    const { operacion } = fila.imputacion;
+    const total = respuesta?.filas.filter((f) => f.imputacion?.operacion === operacion).length ?? 1;
+    const esCsv = fila.imputacion.origen === 'CSV';
+    const pregunta = esCsv
+      ? `Sólo si ese CSV no se cargó en el sistema. Se anula completo (${cantidad(total)} a la vista) y esas filas se vuelven a proponer. ¿Anular?`
+      : '¿Deshacer la decisión de esta fila? Se vuelve a evaluar como si nadie la hubiera mirado.';
+    if (!window.confirm(pregunta)) {
+      return;
+    }
+    setGuardando(true);
+    setError(null);
+    try {
+      await anularImputacionesCatalinas(operacion);
+      setAviso(
+        esCsv ? 'CSV anulado: sus filas se vuelven a evaluar.' : 'Decisión deshecha: la fila se vuelve a evaluar.'
+      );
+      await ejecutarControl(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo anular.');
+    } finally {
+      setGuardando(false);
+    }
   };
 
   const exportarExcel = async () => {
@@ -225,7 +323,11 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
 
   return (
     <>
-      <form className="reportes-filtros" onSubmit={(e) => void ejecutarControl(e)}>
+      <form className="reportes-filtros" onSubmit={(e) => {
+          e.preventDefault();
+          setAviso(null);
+          if (!ocupado) void ejecutarControl();
+        }}>
         {selectorReporte}
 
         <div className="flex flex-col gap-[.4rem] text-[.8rem] font-semibold">
@@ -306,6 +408,7 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
       </form>
 
       {error && <div className="reportes-error">{error}</div>}
+      {aviso && <div className="reportes-advertencia">{aviso}</div>}
       {avisos.length > 0 && (
         <div className="reportes-advertencia">
           {avisos.map((a) => (
@@ -346,6 +449,57 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
               <span>{t.detalle}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {respuesta && (pagosAConfirmar.length > 0 || sinGuardar.length > 0 || enCsv.length > 0 || resueltas.size > 0) && (
+        <div className="reportes-advertencia flex flex-col gap-1 text-sm">
+          <strong>Antes de imputar</strong>
+          {pagosAConfirmar.length > 0 && (
+            <div>
+              {cantidad(pagosAConfirmar.length)} pueden estar ya pagadas: hay un pago que coincide, pero
+              puede ser de otra fila. No van al CSV hasta que alguien lo confirme o lo descarte.{' '}
+              <button type="button" className={ENLACE} onClick={() => verEstado('PAGO_A_CONFIRMAR')}>
+                Ver
+              </button>
+            </div>
+          )}
+          {pagosAConfirmar.length > 0 && respuesta.meses_sin_excel.length > 0 && (
+            <div>
+              Sin Excel cargado: <strong>{respuesta.meses_sin_excel.join(', ')}</strong>. Un pago de esos
+              meses, o anterior al primer Excel, puede coincidir con una fila que no es la suya.
+            </div>
+          )}
+          {sinGuardar.length > 0 && (
+            <div>
+              {cantidad(sinGuardar.length)} cobradas en otro período sin guardar en el historial. Al
+              confirmarlas, un Excel que se cargue después no puede tomar su pago.{' '}
+              <button type="button" className={ENLACE} onClick={() => verEstado('OTRO_PERIODO')}>
+                Ver
+              </button>
+            </div>
+          )}
+          {enCsv.length > 0 && (
+            <div>
+              {cantidad(enCsv.length)} ya registradas que todavía no figuran en Oracle.{' '}
+              <button type="button" className={ENLACE} onClick={() => verEstado('EN_CSV')}>
+                Ver
+              </button>
+            </div>
+          )}
+          {resueltas.size > 0 && (
+            <div>
+              {cantidad(resueltas.size, 'decisión guardada', 'decisiones guardadas')}.{' '}
+              <button
+                type="button"
+                className={ENLACE}
+                disabled={ocupado}
+                onClick={() => void ejecutarControl(true)}
+              >
+                Volver a controlar para actualizar
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -546,7 +700,11 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
                     </>
                   )}
                   {(filtros.grupo === 'todos' || filtros.grupo === 'REVISAR') && (
-                    <option value="POSIBLE_REENVIO">Posible reenvío</option>
+                    <>
+                      <option value="PAGO_A_CONFIRMAR">Pago por confirmar</option>
+                      <option value="EN_CSV">En CSV, sin aplicar</option>
+                      <option value="POSIBLE_REENVIO">Posible reenvío</option>
+                    </>
                   )}
                   {(filtros.grupo === 'todos' || filtros.grupo === 'COBRADO') && (
                     <option value="OTRO_PERIODO">Cobrado en otro período</option>
@@ -599,11 +757,22 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
                   type="button"
                   className="reportes-excel"
                   title="Sólo las filas listas para imputar de lo que está filtrado (prestador, préstamo, haber, importe)"
-                  disabled={csv.filas.length === 0}
-                  onClick={exportarCsv}
+                  disabled={csv.filas.length === 0 || ocupado}
+                  onClick={() => void exportarCsv()}
                 >
                   Descargar CSV ({csv.filas.length})
                 </button>
+                {puedeConfirmar && (
+                  <button
+                    type="button"
+                    className="min-h-[40px] cursor-pointer rounded-[7px] border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700"
+                    title="Confirma que todas las filas filtradas ya se pagaron con el pago que muestran"
+                    disabled={ocupado}
+                    onClick={() => void resolverPagos('CONFIRMADA', pagosALaVista)}
+                  >
+                    Confirmar los {pagosALaVista.length} pagos
+                  </button>
+                )}
                 <button
                   type="button"
                   className="min-h-[40px] cursor-pointer rounded-[7px] border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700"
@@ -650,13 +819,7 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
                         <td className="reportes-numerico font-semibold">{formatPesos(f.importe)}</td>
                         <td>
                           <span className={BADGE_GRUPO[f.grupo]}>
-                            {f.posible_reenvio
-                              ? 'Posible reenvío'
-                              : etiquetaEstadoControlSimple(
-                                  f.estado,
-                                  f.cobrado_en_otro_periodo,
-                                  f.subestado_flexible
-                                )}
+                            {etiquetaEstadoMultiple(f)}
                           </span>
                         </td>
                         <td>{f.idprestamo ? `#${f.idprestamo}` : '-'}</td>
@@ -674,12 +837,65 @@ export function CatalinasControlMultipleView({ selectorReporte }: Props) {
                         </td>
                         <td className="min-w-[430px] max-w-[430px] !whitespace-normal text-xs">
                           {f.detalle_oracle}
+                          {pagoDudoso(f) &&
+                            (resueltas.has(claveFila(f)) ? (
+                              <div className="mt-1 font-semibold text-slate-600">
+                                Guardado. Volvé a controlar para actualizar.
+                              </div>
+                            ) : (
+                              <div className="mt-1 flex gap-3">
+                                <button
+                                  type="button"
+                                  className={ENLACE}
+                                  disabled={ocupado}
+                                  onClick={() => void resolverPagos('CONFIRMADA', [f])}
+                                >
+                                  Es de esta fila
+                                </button>
+                                <button
+                                  type="button"
+                                  className={ENLACE}
+                                  disabled={ocupado}
+                                  onClick={() => void resolverPagos('DESCARTADA', [f])}
+                                >
+                                  No es de esta fila
+                                </button>
+                              </div>
+                            ))}
+                          {enCsvSinAplicar(f) && f.imputacion?.origen === 'CSV' && (
+                            <div className="mt-1">
+                              <button
+                                type="button"
+                                className={ENLACE}
+                                disabled={ocupado}
+                                onClick={() => void anularOperacion(f)}
+                              >
+                                Anular: no se cargó
+                              </button>
+                            </div>
+                          )}
+                          {f.imputacion && f.imputacion.origen !== 'CSV' && (
+                            <div className="mt-1">
+                              {f.imputacion.origen === 'DESCARTADA' &&
+                                `Pago descartado por ${f.imputacion.usuario}. `}
+                              <button
+                                type="button"
+                                className={ENLACE}
+                                disabled={ocupado}
+                                onClick={() => void anularOperacion(f)}
+                              >
+                                {f.imputacion.origen === 'DESCARTADA'
+                                  ? 'Deshacer descarte'
+                                  : 'Deshacer confirmación'}
+                              </button>
+                            </div>
+                          )}
                           {f.aviso && (
                             <div className="mt-1 text-[#92400e]">
                               <strong>{TITULO_AVISO[f.aviso.tipo]}:</strong> {f.aviso.texto}
                             </div>
                           )}
-                          {f.idcobro && (
+                          {f.idcobro && !pagoDudoso(f) && (
                             <div className="text-slate-500">
                               Lote #{f.idcobro}
                               {f.periodo_haber_lote && ` · haber ${formatearPeriodo(f.periodo_haber_lote)}`}

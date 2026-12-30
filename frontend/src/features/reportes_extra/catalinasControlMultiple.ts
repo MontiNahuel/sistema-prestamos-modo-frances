@@ -33,11 +33,56 @@ export const TITULO_AVISO: Record<TipoAvisoPartes, string> = {
 
 export type FiltroAviso = 'todos' | 'SIN_AVISO' | 'CUOTA_DISPONIBLE' | TipoAvisoPartes;
 
+/** Pago de Oracle deducido por importe. En "Revisar" puede ser de otra fila: decide el operador. */
+export interface PagoAConfirmar {
+  idcobro: number;
+  idcobroreg: number;
+  periodo_haber_lote: string;
+  fecha_recepcion: string | null;
+  idprestamo: number;
+  haber_cuota: string | null;
+  importe: number;
+}
+
+export type OrigenImputacion = 'CSV' | 'CONFIRMADA' | 'DESCARTADA';
+
+/** Lo que dice el historial propio sobre la fila. */
+export interface ImputacionRegistrada {
+  operacion: string;
+  origen: OrigenImputacion;
+  usuario: string;
+  fecha: string;
+  en_oracle: boolean;
+}
+
+export interface RegistrarImputacionesPayload {
+  origen: OrigenImputacion;
+  filas: {
+    archivo: string;
+    fila_excel: number;
+    fecha: string;
+    dni: string;
+    importe: number;
+    idprestamo: number;
+    haber_cuota: string | null;
+    importe_imputado: number;
+    idcobro: number | null;
+    idcobroreg: number | null;
+  }[];
+}
+
+export interface RegistrarImputacionesResponse {
+  operacion: string;
+  registradas: number;
+}
+
 export interface FilaControlMultiple extends CatalinasControlSimpleFilaResult {
   archivo: string;
   grupo: GrupoControlMultiple;
   posible_reenvio: boolean;
   aviso: AvisoPartes | null;
+  pago_a_confirmar: PagoAConfirmar | null;
+  imputacion: ImputacionRegistrada | null;
 }
 
 interface TotalGrupo {
@@ -65,6 +110,7 @@ export interface CatalinasControlMultipleResponse {
   tolerancia_pct: number;
   lotes_detectados: CatalinasLoteDetectado[];
   periodos_sin_lote: string[];
+  meses_sin_excel: string[];
   resumen: ResumenControlMultiple;
   archivos: ResumenControlMultiple[];
   filas: FilaControlMultiple[];
@@ -75,7 +121,9 @@ export type EstadoFiltroMultiple =
   | 'IMPORTE_EXACTO'
   | 'DENTRO_FLEXIBLE'
   | 'OTRO_PERIODO'
-  | 'POSIBLE_REENVIO';
+  | 'POSIBLE_REENVIO'
+  | 'PAGO_A_CONFIRMAR'
+  | 'EN_CSV';
 
 export interface FiltrosControlMultiple {
   grupo: 'todos' | GrupoControlMultiple;
@@ -152,6 +200,72 @@ export function detectarRepetidasEntreArchivos(
   };
 }
 
+/** Tiene un pago que coincide, pero no se sabe si es suyo. */
+export function pagoDudoso(f: FilaControlMultiple): boolean {
+  return f.pago_a_confirmar !== null && f.grupo === 'REVISAR';
+}
+
+/** Salió en un CSV (o se confirmó) pero Oracle todavía no muestra el pago. */
+export function enCsvSinAplicar(f: FilaControlMultiple): boolean {
+  return f.imputacion !== null && !f.imputacion.en_oracle;
+}
+
+export function claveFila(f: { archivo: string; fila_excel: number }): string {
+  return `${f.archivo}|${f.fila_excel}`;
+}
+
+/** Etiqueta de la columna Estado. */
+export function etiquetaEstadoMultiple(f: FilaControlMultiple): string {
+  if (f.posible_reenvio) return 'Posible reenvío';
+  if (pagoDudoso(f)) return 'Pago por confirmar';
+  if (enCsvSinAplicar(f)) return 'En CSV, sin aplicar';
+  return etiquetaEstadoControlSimple(f.estado, f.cobrado_en_otro_periodo, f.subestado_flexible);
+}
+
+/** Datos para el historial. El CSV registra la cuota a imputar; los otros, el pago de Oracle. */
+export function armarRegistro(
+  origen: OrigenImputacion,
+  filas: FilaControlMultiple[]
+): RegistrarImputacionesPayload {
+  return {
+    origen,
+    filas: filas.flatMap((f): RegistrarImputacionesPayload['filas'] => {
+      const pago = f.pago_a_confirmar;
+      const base = {
+        archivo: f.archivo,
+        fila_excel: f.fila_excel,
+        fecha: f.fecha,
+        dni: f.dni,
+        importe: f.importe,
+      };
+      if (origen !== 'CSV') {
+        if (!pago) return [];
+        return [
+          {
+            ...base,
+            idprestamo: pago.idprestamo,
+            haber_cuota: pago.haber_cuota,
+            importe_imputado: pago.importe,
+            idcobro: pago.idcobro,
+            idcobroreg: pago.idcobroreg,
+          },
+        ];
+      }
+      if (!f.idprestamo || !f.haber_imputacion_csv || f.importe_imputacion_csv === null) return [];
+      return [
+        {
+          ...base,
+          idprestamo: f.idprestamo,
+          haber_cuota: f.haber_imputacion_csv,
+          importe_imputado: f.importe_imputacion_csv,
+          idcobro: null,
+          idcobroreg: null,
+        },
+      ];
+    }),
+  };
+}
+
 export function filtrarFilasMultiple(
   filas: FilaControlMultiple[],
   filtros: FiltrosControlMultiple
@@ -162,6 +276,8 @@ export function filtrarFilasMultiple(
     if (filtros.archivo && f.archivo !== filtros.archivo) return false;
     if (filtros.estado === 'OTRO_PERIODO' && !f.cobrado_en_otro_periodo) return false;
     if (filtros.estado === 'POSIBLE_REENVIO' && !f.posible_reenvio) return false;
+    if (filtros.estado === 'PAGO_A_CONFIRMAR' && !pagoDudoso(f)) return false;
+    if (filtros.estado === 'EN_CSV' && !enCsvSinAplicar(f)) return false;
     if (
       (filtros.estado === 'IMPORTE_EXACTO' || filtros.estado === 'DENTRO_FLEXIBLE') &&
       f.subestado_flexible !== filtros.estado
@@ -274,11 +390,7 @@ export function construirTablaGrupo(
         dni: f.dni,
         nombre: f.nombre,
         importe: Math.round(f.importe * 100),
-        estado: etiquetaEstadoControlSimple(
-          f.estado,
-          f.cobrado_en_otro_periodo,
-          f.subestado_flexible
-        ),
+        estado: etiquetaEstadoMultiple(f),
         idprestamo: f.idprestamo,
         haber_imputacion_csv: f.haber_imputacion_csv,
         importe_imputacion_csv:

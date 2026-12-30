@@ -6,9 +6,11 @@ import { construirCsvImputacionCatalinas } from '../src/features/reportes_extra/
 import { parsearFilasRendicionCatalinas } from '../src/features/reportes_extra/catalinasExcelParser.ts';
 import {
   FILTROS_MULTIPLE_INICIALES,
+  armarRegistro,
   construirTablaGrupo,
   detectarRepetidasEntreArchivos,
   esExcelDeCarpeta,
+  etiquetaEstadoMultiple,
   filasParaCsv,
   filtrarFilasMultiple,
   integrarLotes,
@@ -31,7 +33,8 @@ function fila(cambios) {
     cobrado_en_otro_periodo: false, subestado_flexible: 'IMPORTE_EXACTO', importe_cercano: 100.5,
     diferencia_importe: 0, diferencia_pct: 0, idcobro: 1, periodo_haber_lote: '202606',
     fecha_recepcion_lote: null, idprestamo: 1000, cuota_periodo: '2026-06', numero_cuota: null,
-    haber_imputacion_csv: '202606', importe_imputacion_csv: 100.5, detalle_oracle: 'x', aviso: null, ...cambios,
+    haber_imputacion_csv: '202606', importe_imputacion_csv: 100.5, detalle_oracle: 'x', aviso: null, pago_a_confirmar: null,
+    imputacion: null, ...cambios,
   };
 }
 
@@ -127,4 +130,36 @@ test('los avisos se cuentan y filtran sin cambiar qué entra al CSV', () => {
   assert.equal(filasParaCsv(filas).filas.length, 2);
   assert.equal(filasParaCsv(con('SIN_AVISO')).filas.length, 1);
   assert.equal(construirTablaGrupo('IMPUTABLE', filas).filas[0].aviso, 'Resto pendiente: Junto con otra');
+});
+
+test('los pagos por confirmar y lo ya descargado no entran al CSV y se registran con sus datos', () => {
+  const pago = {
+    idcobro: 9, idcobroreg: 4, periodo_haber_lote: '202611', fecha_recepcion: '2026-12-30',
+    idprestamo: 500, haber_cuota: '202401', importe: 98,
+  };
+  const enCsv = { operacion: 'op', origen: 'CSV', usuario: 'operadora', fecha: '2026-12-30T19:00:00', en_oracle: false };
+  const sinCsv = { grupo: 'REVISAR', haber_imputacion_csv: null, importe_imputacion_csv: null };
+  const filas = [
+    fila({}),
+    fila({ fila_excel: 2, ...sinCsv, pago_a_confirmar: pago }),
+    fila({ fila_excel: 3, ...sinCsv, imputacion: enCsv }),
+    fila({ fila_excel: 4, grupo: 'COBRADO', estado: 'COBRADO', imputacion: { ...enCsv, en_oracle: true } }),
+  ];
+  const con = (estado) => filtrarFilasMultiple(filas, { ...FILTROS_MULTIPLE_INICIALES, estado }).map((f) => f.fila_excel);
+  assert.deepEqual(con('PAGO_A_CONFIRMAR'), [2]);
+  assert.deepEqual(con('EN_CSV'), [3]);
+  assert.deepEqual(filasParaCsv(filas).filas.map((f) => f.fila_excel), [1]);
+  assert.deepEqual(filas.slice(1, 3).map(etiquetaEstadoMultiple), ['Pago por confirmar', 'En CSV, sin aplicar']);
+
+  const csv = armarRegistro('CSV', filasParaCsv(filas).filas);
+  assert.deepEqual(csv.filas, [{
+    archivo: 'a.xlsx', fila_excel: 1, fecha: '2026-06-30', dni: '20000001', importe: 100.5,
+    idprestamo: 1000, haber_cuota: '202606', importe_imputado: 100.5, idcobro: null, idcobroreg: null,
+  }]);
+  const confirmar = armarRegistro('CONFIRMADA', filas);
+  assert.equal(confirmar.filas.length, 1);
+  assert.deepEqual(
+    [confirmar.filas[0].idcobro, confirmar.filas[0].idcobroreg, confirmar.filas[0].importe_imputado, confirmar.filas[0].haber_cuota],
+    [9, 4, 98, '202401']
+  );
 });

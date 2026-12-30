@@ -15,6 +15,8 @@ import type {
 import type {
   CatalinasControlMultipleRequestPayload,
   CatalinasControlMultipleResponse,
+  RegistrarImputacionesPayload,
+  RegistrarImputacionesResponse,
 } from './catalinasControlMultiple';
 import type {
   CatalinasControlSimpleRequestPayload,
@@ -83,6 +85,24 @@ export async function controlarExcelMultipleCatalinas(
       method: 'POST',
       body: JSON.stringify(payload),
     }
+  );
+}
+
+/** Guarda en el historial lo que sale en el CSV, o lo que se confirma o descarta a mano. */
+export async function registrarImputacionesCatalinas(
+  payload: RegistrarImputacionesPayload
+): Promise<RegistrarImputacionesResponse> {
+  return apiClient<RegistrarImputacionesResponse>(
+    '/api/v1/reportes-extra/catalinas-control-multiple/imputaciones',
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}
+
+/** Deja sin efecto una operación del historial, por ejemplo un CSV que no se cargó. */
+export async function anularImputacionesCatalinas(operacion: string): Promise<void> {
+  await apiClient(
+    `/api/v1/reportes-extra/catalinas-control-multiple/imputaciones/${encodeURIComponent(operacion)}/anular`,
+    { method: 'POST' }
   );
 }
 

@@ -1,8 +1,11 @@
 """Controlador HTTP para Reportes Extra sobre la base historica Oracle."""
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db
 from app.features.auth.controller import obtener_perfil_verificado
+from app.features.auth.schemas import UserProfileResponse
 from app.features.reportes_extra.amsesa_personas_schemas import (
     AmsesaBuscarPersonasRequest,
     AmsesaBuscarPersonasResponse,
@@ -27,6 +30,13 @@ from app.features.reportes_extra.catalinas_control_simple_service import (
     CatalinasControlSimpleRequest,
     CatalinasControlSimpleResponse,
     CatalinasControlSimpleService,
+)
+from app.features.reportes_extra.catalinas_imputaciones_historial import (
+    RegistrarImputacionesRequest,
+    RegistrarImputacionesResponse,
+    anular,
+    cargar_vigentes,
+    registrar,
 )
 from app.features.reportes_extra.catalinas_lotes_service import (
     CatalinasLoteDetalleResponse,
@@ -76,9 +86,11 @@ def get_catalinas_control_simple_service() -> CatalinasControlSimpleService:
     return CatalinasControlSimpleService()
 
 
-def get_catalinas_control_multiple_service() -> CatalinasControlMultipleService:
+def get_catalinas_control_multiple_service(
+    db: Session = Depends(get_db),
+) -> CatalinasControlMultipleService:
     """Instancia el servicio del Reporte 08 (Control Multiple Excel Catalinas)."""
-    return CatalinasControlMultipleService()
+    return CatalinasControlMultipleService(lambda dnis: cargar_vigentes(db, dnis))
 
 
 def get_catalinas_lotes_service() -> CatalinasLotesService:
@@ -138,6 +150,28 @@ def controlar_excel_multiple_catalinas(
 ) -> CatalinasControlMultipleResponse:
     """Control de varios Excel en una sola corrida: cobrado, imputable o para revisar."""
     return service.controlar(req)
+
+
+@router.post(
+    "/catalinas-control-multiple/imputaciones", response_model=RegistrarImputacionesResponse
+)
+def registrar_imputaciones_catalinas(
+    req: RegistrarImputacionesRequest,
+    db: Session = Depends(get_db),
+    perfil: UserProfileResponse = Depends(obtener_perfil_verificado),
+) -> RegistrarImputacionesResponse:
+    """Guarda en el historial lo que sale en el CSV, o lo que una persona confirma o descarta."""
+    return registrar(db, req, perfil.usuario)
+
+
+@router.post("/catalinas-control-multiple/imputaciones/{operacion}/anular")
+def anular_imputaciones_catalinas(
+    operacion: str,
+    db: Session = Depends(get_db),
+    perfil: UserProfileResponse = Depends(obtener_perfil_verificado),
+) -> dict[str, int]:
+    """Deja sin efecto una operacion del historial, por ejemplo un CSV que no se cargo."""
+    return {"anuladas": anular(db, operacion, perfil.usuario)}
 
 
 @router.post("/catalinas-lotes", response_model=CatalinasLotesResponse)
