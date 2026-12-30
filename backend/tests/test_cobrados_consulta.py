@@ -28,20 +28,20 @@ class RevisarCobradosTests(unittest.TestCase):
           INSERT INTO dual VALUES('X');
           CREATE TABLE bna_presentacionmensualenvio(idpresentacionmensualenv, fechageneracion);
           CREATE TABLE mp_presentacionmensualenvio(idpresentacionmensualenv, fechageneracion, idcanalcobrosalida, idtipoprestamo,periodohaber);
-          CREATE TABLE cobrobnadetalle(idpresentacionmensualenv,idcobrobna,idcobrobnareg,idprestador,idprestamo,idcuota,importe,coderror,nrocuenta,idtipoprestamo,vinculacion);
+          CREATE TABLE cobrobnadetalle(idpresentacionmensualenv,idcobrobna,idcobrobnareg,idprestador,idprestamo,idcuota,importe,coderror,nrocuenta,idtipoprestamo,vinculacion,descripcion);
           CREATE TABLE cobrompdetalle(idpresentacionmensualenv,idcobromp,idcobrompreg,idprestador,idprestamo,idcuota,importe,coderror,bloque1cbu,bloque2cbu,idcanal,referencia,periodohaber,prestacion,fechavtoorig,fechacompensacion,fecharendicion,codigotransaccion,idpersona,notificaciones,fecharechazo);
-          CREATE TABLE cobrobna(idcobrobna,actuafec,idestadocobrobna,idcanal);
+          CREATE TABLE cobrobna(idcobrobna,actuafec,idestadocobrobna,idcanal,idcobro);
           CREATE TABLE cobromp(idcobromp,actuafec,idestadocobromp);
           CREATE TABLE cobro(idcobro,idtipocobro,idcanal,idtipoprestamo,fecharecepcion);
           CREATE TABLE cobrodetalle(idcobro,idcobroreg,periodohaber,importe,idprestador,idprestamo,idestadocobro,fechaultact,numerodescuento);
-          CREATE TABLE sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura);
-          CREATE TABLE sc_fe_factura(idfactura,puntoventa,comp_desde,comp_hasta,cae,idtipocomprobante);
+          CREATE TABLE sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura,idprestador,idprestamo,idpresentacionmensualenv,idcobromp);
+          CREATE TABLE sc_fe_factura(idfactura,puntoventa,comp_desde,comp_hasta,cae,idtipocomprobante,comp_fecha,documentonro,importetotal);
           CREATE TABLE sc_fe_tipocomprobante(idtipocomprobante,descripcion);
           CREATE TABLE prestamocuentacorriente(idprestamoctacte,idcobro,idcobroreg,idprestador,idprestamo,idcuota,idtipomovimiento,fechamovimiento,importe,idestadoctacte,ajuste);
           CREATE TABLE bna_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,estado,importe_cs);
           CREATE TABLE mp_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,descripcion,importecs,idpresentacionmensualenvreg,idnumerodescuento,importe_ajust,idpersona);
           CREATE TABLE mp_canalcobro(idcanalcobro,descripcion);
-          CREATE TABLE prestamo(idprestador,idprestamo,idtipoprestamo,idcanal,idtablaprestamo,idpersona);
+          CREATE TABLE prestamo(idprestador,idprestamo,idtipoprestamo,idcanal,idtablaprestamo,idpersona,recargo);
           CREATE TABLE tablaprestamo(idtablaprestamo,idtipotabla,descripcion);
           CREATE TABLE tipotablaprestamo(idtipotablaprestamo,descripcion);
           CREATE TABLE persona(idpersona,documento_nro,iddocumento_tipo);
@@ -51,7 +51,7 @@ class RevisarCobradosTests(unittest.TestCase):
           CREATE TABLE mv_prestamos_mora_completa(idprestamo,idcuota,fechageneracion,periodohaber,tipo_prestamo,prestador,estado_presentacion,motivo_mora,tipotabla,nomtabla,documento_nro);
           INSERT INTO prestador VALUES(66,'Cooperativa');
           INSERT INTO tipoprestamo VALUES(1,'Producto A');
-          INSERT INTO prestamo VALUES(66,101,1,2,3,4);
+          INSERT INTO prestamo VALUES(66,101,1,2,3,4,0);
           INSERT INTO tablaprestamo VALUES(3,5,'Plan Gold');
           INSERT INTO tipotablaprestamo VALUES(5,'Consumo');
           INSERT INTO persona VALUES(4,'11223344',1);
@@ -59,12 +59,12 @@ class RevisarCobradosTests(unittest.TestCase):
           INSERT INTO mp_canalcobro VALUES(1,'BAPRO');
           INSERT INTO bna_presentacionmensualenvio VALUES(7,10.5),(8,11.9999),(9,12);
           INSERT INTO mp_presentacionmensualenvio VALUES(7,10.5,1,1,'202611');
-          INSERT INTO cobrobnadetalle VALUES(7,1,1,66,101,1,75.25,'0',' 000321 ',1,'7-1');
-          INSERT INTO cobrobnadetalle VALUES(7,1,2,66,101,1,900,'R10',NULL,1,'7-2');
-          INSERT INTO cobrobnadetalle VALUES(8,2,1,66,101,1,10.50,'0',NULL,1,'8-1');
-          INSERT INTO cobrobnadetalle VALUES(9,3,1,66,101,1,800,'0',NULL,1,'9-1');
+          INSERT INTO cobrobnadetalle VALUES(7,1,1,66,101,1,75.25,'0',' 000321 ',1,'7-1',NULL);
+          INSERT INTO cobrobnadetalle VALUES(7,1,2,66,101,1,900,'R10',NULL,1,'7-2',NULL);
+          INSERT INTO cobrobnadetalle VALUES(8,2,1,66,101,1,10.50,'0',NULL,1,'8-1',NULL);
+          INSERT INTO cobrobnadetalle VALUES(9,3,1,66,101,1,800,'0',NULL,1,'9-1',NULL);
           INSERT INTO cobrompdetalle VALUES(7,4,1,66,101,1,20.15,' ok ',' 00000001 ','00000000000002',9,'7-1','202510','P',10,10,10,'72',4,NULL,NULL);
-          INSERT INTO cobrobna VALUES(1,10.7,2,1);
+          INSERT INTO cobrobna VALUES(1,10.7,2,1,NULL);
           INSERT INTO cobromp VALUES(4,10.7,2);
           INSERT INTO cobro VALUES(100,1,1,1,10),(101,1,2,1,11);
           INSERT INTO cobrodetalle VALUES(100,1,'202611',70.25,66,101,2,10.98,'p1'),(101,1,'202510',20.15,66,101,2,11.7,'p1');
@@ -95,10 +95,11 @@ class RevisarCobradosTests(unittest.TestCase):
     def test_facturas_vinculadas_al_cobro_contable_sin_duplicar_filas(self):
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Clave contable sin coincidencia en SC_FE_FACTURA_ORIGEN')
         self.db.executescript('''
-            INSERT INTO sc_fe_factura_origen VALUES
+            INSERT INTO sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura) VALUES
                 (100,1,12345,1),(100,1,12345,2),(100,1,-1,3),
                 (101,1,-1,4),(101,1,NULL,5),(101,2,99999,6),(4,1,88888,7);
-            INSERT INTO sc_fe_factura VALUES (1,7,12345,12345,'12345678901234',6);
+            INSERT INTO sc_fe_factura(idfactura,puntoventa,comp_desde,comp_hasta,cae,idtipocomprobante)
+                VALUES (1,7,12345,12345,'12345678901234',6);
             INSERT INTO sc_fe_tipocomprobante VALUES (6,'Factura B');
         ''')
         filas = {r['lista_cobro']: r['comprobante_afip'] for r in self.query()}
@@ -112,10 +113,56 @@ class RevisarCobradosTests(unittest.TestCase):
         bna = self.query(lista='BNA / BNA - 7')[0]
         self.assertEqual(bna['numero_comprobante'], '00007-00012345')
         self.assertEqual(bna['tipo_comprobante'], 'Factura B')
-        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(101,1,12346,8),(101,1,12347,9)')
+        self.db.execute('INSERT INTO sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura) VALUES(101,1,12346,8),(101,1,12347,9)')
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['comprobante_afip'], '2 comprobantes')
         self.assertIsNone(self.query(lista='MP / BAPRO - 7')[0]['numero_comprobante'])
         self.assertEqual(len(self.query()), 3)
+
+    def test_factura_mp_puede_vincularse_sin_asiento_conciliado(self):
+        self.db.executescript("""
+            UPDATE cobro SET fecharecepcion = 10 WHERE idcobro = 101;
+            INSERT INTO sc_fe_factura_origen VALUES (101,1,161540,1044117,66,101,7,4);
+            INSERT INTO sc_fe_factura VALUES (1044117,7,161540,161540,'12345678901234',6,22,11223344,20.15);
+            INSERT INTO sc_fe_tipocomprobante VALUES (6,'Factura B');
+        """)
+        mp = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertIsNone(mp['id_movimiento'])
+        self.assertEqual(mp['numero_comprobante'], '00007-00161540')
+        self.assertEqual(mp['estado_facturacion'], 'Con comprobante vinculado')
+        self.db.execute('UPDATE sc_fe_factura_origen SET idcobro=NULL, idcobroreg=NULL, comprobante_afip=-1')
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['numero_comprobante'], '00007-00161540')
+        self.db.execute('UPDATE sc_fe_factura SET documentonro = 999')
+        self.assertIsNone(self.query(lista='MP / BAPRO - 7')[0]['numero_comprobante'])
+        self.db.executescript("""
+            UPDATE sc_fe_factura SET documentonro = 11223344;
+            INSERT INTO sc_fe_factura_origen VALUES (NULL,NULL,161541,1044118,66,101,7,4);
+            INSERT INTO sc_fe_factura VALUES (1044118,7,161541,161541,'12345678901235',6,22,11223344,20.15);
+        """)
+        self.assertIsNone(self.query(lista='MP / BAPRO - 7')[0]['numero_comprobante'])
+        self.assertEqual(len(self.query()), 3)
+
+    def test_concilia_descuento_de_recargo_sin_confundir_importes(self):
+        self.db.executescript("""
+            UPDATE prestamo SET recargo = 0.25;
+            UPDATE prestamocuentacorriente SET importe = 15.12, ajuste = 1 WHERE idcobro = 101;
+        """)
+        mp = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual(mp['id_movimiento'], 12)
+        self.assertEqual(mp['importe_aplicado'], 15.12)
+        self.assertEqual(mp['importe_cobrado'], 20.15)
+        self.db.execute('UPDATE prestamocuentacorriente SET importe = 15.11 WHERE idcobro = 101')
+        self.assertIsNone(self.query(lista='MP / BAPRO - 7')[0]['id_movimiento'])
+
+    def test_bna_concilia_fecha_posterior_solo_con_lote_explicito_y_detalle_coincidente(self):
+        self.db.executescript("""
+            UPDATE prestamocuentacorriente SET fechamovimiento = 11.9 WHERE idcobro = 100;
+            UPDATE cobrodetalle SET fechaultact = 11.95 WHERE idcobro = 100;
+        """)
+        self.assertIsNone(self.query(lista='BNA / BNA - 7')[0]['id_movimiento'])
+        self.db.execute('UPDATE cobrobna SET idcobro = 100 WHERE idcobrobna = 1')
+        self.assertEqual(self.query(lista='BNA / BNA - 7')[0]['id_movimiento'], 11)
+        self.db.execute('UPDATE cobrodetalle SET fechaultact = 12 WHERE idcobro = 100')
+        self.assertIsNone(self.query(lista='BNA / BNA - 7')[0]['id_movimiento'])
 
     def test_limite_inclusivo_y_listas_sin_colision_de_bancos(self):
         rows = self.query(lista='BNA / BNA - 7')
@@ -143,9 +190,15 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=1)], ['MP'])
 
     def test_prestador_filtra_bna_y_mp_y_muestra_su_nombre(self):
+        self.db.executescript("""
+            INSERT INTO prestador VALUES(67,'Otro prestador');
+            INSERT INTO mp_presentacionmensual VALUES(7,67,102,1,'202510','OK',0,2,NULL,30,4);
+        """)
         self.assertEqual({r['prestador'] for r in self.query(prestador_id=66)}, {'Cooperativa'})
         self.assertEqual({r['fuente_cobro'] for r in self.query(prestador_id=66)}, {'MP', 'BNA'})
-        self.assertEqual(self.query(prestador_id=67), [])
+        self.assertEqual([r['prestador'] for r in self.query(prestador_id=67)], ['Otro prestador'])
+        self.assertEqual(len(self.query()), 4)
+        self.assertEqual(self.query(prestador_id=68), [])
 
     def test_rechazado_no_se_vuelve_exitoso_por_otra_respuesta(self):
         self.db.execute("UPDATE cobrobnadetalle SET coderror='NO COBRADO' WHERE idcobrobna=1 AND idcobrobnareg=1")
@@ -174,7 +227,7 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['fecha_aplicacion'])
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['cuota_social_verificada'])
         self.db.execute('INSERT INTO prestamocuentacorriente VALUES(13,100,1,66,101,1,2,10.95,69.25,1,1)')
-        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(100,1,12345,1)')
+        self.db.execute('INSERT INTO sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura) VALUES(100,1,12345,1)')
         ambiguo = self.query(lista='BNA / BNA - 7')[0]
         self.assertIsNone(ambiguo['fecha_aplicacion'])
         self.assertEqual(ambiguo['comprobante_afip'], '12345')
