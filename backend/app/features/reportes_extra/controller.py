@@ -31,6 +31,11 @@ from app.features.reportes_extra.catalinas_control_simple_service import (
     CatalinasControlSimpleResponse,
     CatalinasControlSimpleService,
 )
+from app.features.reportes_extra import catalinas_rendiciones as rendiciones
+from app.features.reportes_extra.catalinas_cuenta_corriente_service import (
+    CuentaCorrienteResponse,
+    CuentaCorrienteService,
+)
 from app.features.reportes_extra.catalinas_imputaciones_historial import (
     RegistrarImputacionesRequest,
     RegistrarImputacionesResponse,
@@ -172,6 +177,53 @@ def anular_imputaciones_catalinas(
 ) -> dict[str, int]:
     """Deja sin efecto una operacion del historial, por ejemplo un CSV que no se cargo."""
     return {"anuladas": anular(db, operacion, perfil.usuario)}
+
+
+@router.get(
+    "/catalinas-cuenta-corriente/rendiciones",
+    response_model=list[rendiciones.RendicionResumen],
+    dependencies=[Depends(obtener_perfil_verificado)],
+)
+def listar_rendiciones_catalinas(db: Session = Depends(get_db)) -> list[rendiciones.RendicionResumen]:
+    """Excel de Huarpes guardados y vigentes."""
+    return rendiciones.listar(db)
+
+
+@router.post(
+    "/catalinas-cuenta-corriente/rendiciones", response_model=list[rendiciones.ResultadoGuardado]
+)
+def guardar_rendiciones_catalinas(
+    req: rendiciones.GuardarRendicionesRequest,
+    db: Session = Depends(get_db),
+    perfil: UserProfileResponse = Depends(obtener_perfil_verificado),
+) -> list[rendiciones.ResultadoGuardado]:
+    """Guarda Excel completos. Si el mes ya tiene uno, pide definir si lo reemplaza o se suma."""
+    return rendiciones.guardar(db, req, perfil.usuario)
+
+
+@router.post("/catalinas-cuenta-corriente/rendiciones/{rendicion_id}/quitar")
+def quitar_rendicion_catalinas(
+    rendicion_id: int,
+    db: Session = Depends(get_db),
+    perfil: UserProfileResponse = Depends(obtener_perfil_verificado),
+) -> dict[str, int]:
+    """Saca un Excel de las cuentas. Queda guardado quien lo quito y cuando."""
+    rendiciones.quitar(db, rendicion_id, perfil.usuario)
+    return {"quitada": rendicion_id}
+
+
+@router.get(
+    "/catalinas-cuenta-corriente",
+    response_model=CuentaCorrienteResponse,
+    dependencies=[Depends(obtener_perfil_verificado)],
+)
+def calcular_cuenta_corriente_catalinas(
+    db: Session = Depends(get_db),
+) -> CuentaCorrienteResponse:
+    """Arma la cuenta de cada persona con los Excel guardados y Oracle. No imputa ni guarda nada."""
+    return CuentaCorrienteService(
+        lambda: rendiciones.filas_vigentes(db), lambda dnis: cargar_vigentes(db, dnis)
+    ).calcular()
 
 
 @router.post("/catalinas-lotes", response_model=CatalinasLotesResponse)

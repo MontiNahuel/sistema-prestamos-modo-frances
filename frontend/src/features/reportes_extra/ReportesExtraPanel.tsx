@@ -9,6 +9,7 @@ import { CatalinasConciliacionView } from './CatalinasConciliacionView';
 import { CatalinasControlMultipleView } from './CatalinasControlMultipleView';
 import { CatalinasControlSimpleView } from './CatalinasControlSimpleView';
 import { CatalinasLotesView } from './CatalinasLotesView';
+import { CuentaCorrienteHuarpesView } from './CuentaCorrienteHuarpesView';
 import { ImpagosView } from './ImpagosView';
 import {
   claseBadgeEstadoCatalinas,
@@ -281,6 +282,10 @@ export function ReportesExtraPanel() {
 
       {tipoReporte === 'catalinas-control-multiple' && (
         <CatalinasControlMultipleView selectorReporte={selectorReporte} />
+      )}
+
+      {tipoReporte === 'cuenta-corriente-huarpes' && (
+        <CuentaCorrienteHuarpesView selectorReporte={selectorReporte} />
       )}
 
       {tipoReporte === 'catalinas-cobros' && error && <div className="reportes-error">{error}</div>}

@@ -45,6 +45,7 @@ test('TIPOS_REPORTE_EXTRA expone Catalinas, Amsesa e impagos en el selector', ()
       'amsesa-personas',
       'impagos',
       'catalinas-control-multiple',
+      'cuenta-corriente-huarpes',
     ]
   );
 });

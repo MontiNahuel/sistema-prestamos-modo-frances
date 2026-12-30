@@ -19,6 +19,7 @@ import app.features.respuestas_bancarias.model
 import app.features.imputaciones.model
 import app.features.sso.model
 import app.features.reportes_extra.catalinas_imputaciones_model
+import app.features.reportes_extra.catalinas_rendiciones_model
 from app.features.sso.sistemas import avisar_configuracion_incompleta
 from app.services.seed_service import seed_motores_y_lineas
 

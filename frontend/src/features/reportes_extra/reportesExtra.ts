@@ -8,7 +8,8 @@ export type TipoReporteExtra =
   | 'catalinas-lotes'
   | 'amsesa-personas'
   | 'impagos'
-  | 'catalinas-control-multiple';
+  | 'catalinas-control-multiple'
+  | 'cuenta-corriente-huarpes';
 
 export interface DefinicionReporteExtra {
   id: TipoReporteExtra;
@@ -72,6 +73,13 @@ export const TIPOS_REPORTE_EXTRA: DefinicionReporteExtra[] = [
     descripcion:
       'Controla varios Excel en una sola corrida y separa lo que ya se puede imputar (con CSV) de lo que hay que revisar a ojo.',
     origen: 'Excel + Oracle Cobros (solo lectura)',
+  },
+  {
+    id: 'cuenta-corriente-huarpes',
+    titulo: 'Cuenta corriente Huarpes por persona',
+    descripcion:
+      'Guarda los Excel de Huarpes y compara todo lo rendido con todo lo aplicado de cada persona: qué falta imputar, qué se pagó en partes y qué pagos no tienen explicación. Es sólo de consulta.',
+    origen: 'Excel guardados + Oracle Cobros (solo lectura)',
   },
 ];
 

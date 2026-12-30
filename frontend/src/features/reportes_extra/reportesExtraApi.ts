@@ -1,5 +1,11 @@
 import { apiClient } from '../../services/api/client';
 import type {
+  CuentaCorrienteResponse,
+  GuardarRendicionesPayload,
+  RendicionResumen,
+  ResultadoGuardado,
+} from './cuentaCorrienteHuarpes';
+import type {
   AmsesaBuscarPersonasResponse,
   ModoBusquedaAmsesa,
   ParsearExcelAmsesaResponse,
@@ -104,6 +110,30 @@ export async function anularImputacionesCatalinas(operacion: string): Promise<vo
     `/api/v1/reportes-extra/catalinas-control-multiple/imputaciones/${encodeURIComponent(operacion)}/anular`,
     { method: 'POST' }
   );
+}
+
+const RUTA_CUENTA = '/api/v1/reportes-extra/catalinas-cuenta-corriente';
+
+/** Excel de Huarpes guardados. */
+export async function listarRendiciones(): Promise<RendicionResumen[]> {
+  return apiClient<RendicionResumen[]>(`${RUTA_CUENTA}/rendiciones`);
+}
+
+/** Guarda Excel completos; si el mes ya tiene uno, devuelve A_DEFINIR sin guardarlo. */
+export async function guardarRendiciones(payload: GuardarRendicionesPayload): Promise<ResultadoGuardado[]> {
+  return apiClient<ResultadoGuardado[]>(`${RUTA_CUENTA}/rendiciones`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function quitarRendicion(id: number): Promise<void> {
+  await apiClient(`${RUTA_CUENTA}/rendiciones/${id}/quitar`, { method: 'POST' });
+}
+
+/** Arma la cuenta de cada persona con los Excel guardados y Oracle. */
+export async function calcularCuentaCorriente(): Promise<CuentaCorrienteResponse> {
+  return apiClient<CuentaCorrienteResponse>(RUTA_CUENTA);
 }
 
 /** Ejecuta el reporte 05: listado y auditoría de lotes (IDCOBRO) Huarpes Canal 12. */
