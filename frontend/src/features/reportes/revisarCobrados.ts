@@ -24,7 +24,12 @@ export interface Cobrado {
   id_registro: number;
   idprestamo: number;
   comprobante_afip?: string | null;
+  numero_comprobante?: string | null;
+  tipo_comprobante?: string | null;
   estado_facturacion?: string | null;
+  id_cobro_contable?: number | null;
+  id_registro_contable?: number | null;
+  estado_cruce?: string | null;
   idcuota: number;
   periodohaber: string;
   fechageneracion: string;
@@ -78,7 +83,11 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'idprestamo', titulo: 'ID préstamo', tipo: 'numero' },
       { key: 'prestador', titulo: 'Prestador' },
       { key: 'comprobante_afip', titulo: 'Comprobante AFIP' },
+      { key: 'numero_comprobante', titulo: 'N.º de factura / comprobante' },
+      { key: 'tipo_comprobante', titulo: 'Tipo de comprobante' },
       { key: 'estado_facturacion', titulo: 'Estado de facturación' },
+      { key: 'id_cobro_contable', titulo: 'ID cobro contable', tipo: 'numero' },
+      { key: 'id_registro_contable', titulo: 'ID registro contable', tipo: 'numero' },
       { key: 'codigo_respuesta', titulo: 'Código de respuesta' },
       { key: 'estado_presentacion', titulo: 'Estado de presentación' },
       { key: 'motivo_respuesta', titulo: 'Motivo informado' },
@@ -88,6 +97,7 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'importe_aplicado_centavos', titulo: 'Monto aplicado', tipo: 'dinero' },
       { key: 'cuota_social_centavos', titulo: 'Cuota social verificada', tipo: 'dinero' },
       { key: 'idcuota', titulo: 'Cuota', tipo: 'numero' },
+      { key: 'estado_cruce', titulo: 'Cruce con cuenta corriente' },
       { key: 'reversiones_mes', titulo: 'Reversión del mismo mes', tipo: 'numero' },
       { key: 'importe_revertido_mes_centavos', titulo: 'Revertido del asiento', tipo: 'dinero' },
       { key: 'primera_reversion_mes', titulo: 'Primera reversión del mes', tipo: 'fecha-hora' },

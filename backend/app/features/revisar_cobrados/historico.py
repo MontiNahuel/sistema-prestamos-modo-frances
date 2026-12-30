@@ -137,12 +137,23 @@ def _convertir(fila, consulta: Consulta):
         (tipo_cobro, capital, interes, iva, ajuste, recargo,
          prestador, periodo_lote, importe_cuota, tipo_operacion, propietario, apellido, nombre) = adicionales
         comprobante_afip = None
+        id_cobro_contable = id_registro_contable = None
+        numero_comprobante = tipo_comprobante = None
         codigo_respuesta = estado_presentacion = motivo_respuesta = fecha_respuesta = estado_facturacion = None
     else:
         (comprobante_afip, prestador, codigo_respuesta, estado_presentacion,
-         motivo_respuesta, fecha_respuesta, estado_facturacion) = adicionales
+         motivo_respuesta, fecha_respuesta, estado_facturacion, id_cobro_contable, id_registro_contable,
+         numero_comprobante, tipo_comprobante) = adicionales
         tipo_cobro = capital = interes = iva = ajuste = recargo = None
         periodo_lote = importe_cuota = tipo_operacion = propietario = apellido = nombre = None
+    if id_movimiento is not None:
+        estado_cruce = 'Asiento vinculado'
+    elif estado_lote == 2:
+        estado_cruce = 'Respuesta procesada · asiento sin vincular'
+    elif estado_lote == 1:
+        estado_cruce = 'Respuesta leída, pendiente de imputación'
+    else:
+        estado_cruce = 'Procesamiento sin confirmar'
     return (
         origen, banco, lista, id_lista, cobrado, id_cobro, id_registro, prestamo, cuota,
         periodo, generacion.isoformat() if generacion else None, tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
@@ -158,7 +169,8 @@ def _convertir(fila, consulta: Consulta):
         tipo_operacion, propietario, apellido, nombre, comprobante_afip,
         codigo_respuesta, estado_presentacion, motivo_respuesta,
         fecha_respuesta.isoformat() if fecha_respuesta else None,
-        estado_facturacion,
+        estado_facturacion, estado_cruce, id_cobro_contable, id_registro_contable,
+        numero_comprobante, tipo_comprobante,
     )
 
 
@@ -194,7 +206,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     prestador TEXT, periodo_lote TEXT, importe_cuota_centavos INTEGER,
                     tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT, comprobante_afip TEXT,
                     codigo_respuesta TEXT, estado_presentacion TEXT, motivo_respuesta TEXT, fecha_respuesta TEXT,
-                    estado_facturacion TEXT
+                    estado_facturacion TEXT, estado_cruce TEXT, id_cobro_contable INTEGER, id_registro_contable INTEGER,
+                    numero_comprobante TEXT, tipo_comprobante TEXT
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -203,7 +216,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 48) + ')',
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 53) + ')',
                         (_convertir(fila, consulta) for fila in lote),
                     )
             _verificar_vigencia(consulta)
@@ -236,6 +249,8 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                        COALESCE(SUM(d.cuota_social_centavos), 0) AS cuota_social,
                        COUNT(*) - COUNT(d.cuota_social_centavos) AS registros_sin_desglose_cs,
                        COUNT(d.id_movimiento) AS registros_aplicados,
+                       COUNT(CASE WHEN d.estado_lote = 2 AND d.id_movimiento IS NULL THEN 1 END)
+                           AS registros_procesados_sin_asiento,
                        COUNT(CASE WHEN d.reversiones_mes > 0 THEN 1 END) AS registros_con_reversion,
                        COALESCE(cr.cantidad, 0) AS cuotas_revertidas,
                        COALESCE(m.movimientos, 0) AS movimientos, m.aplicado,
@@ -245,11 +260,13 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                        COALESCE(m.movimientos_reversion_sin_atribuir, 0) AS movimientos_reversion_sin_atribuir,
                        COUNT(CASE WHEN d.id_movimiento IS NOT NULL AND d.importe_aplicado_centavos IS NULL THEN 1 END)
                            AS registros_sin_importe_individual,
-                       CASE WHEN COUNT(d.id_movimiento) = COUNT(*) THEN 'Imputada'
-                            WHEN COUNT(d.id_movimiento) > 0 THEN 'Imputación parcial verificada'
+                       CASE WHEN COUNT(d.id_movimiento) = COUNT(*) THEN 'Todos los asientos vinculados'
+                            WHEN COUNT(d.id_movimiento) > 0 THEN 'Asientos vinculados parcialmente'
+                            WHEN COUNT(CASE WHEN d.estado_lote = 2 THEN 1 END) = COUNT(*)
+                                THEN 'Respuestas procesadas · asientos sin vincular'
                             WHEN COUNT(CASE WHEN d.estado_lote = 1 THEN 1 END) = COUNT(*)
                                 THEN 'Respuesta leída, pendiente de imputación'
-                            ELSE 'Sin imputación verificable' END AS estado_imputacion
+                            ELSE 'Asientos sin vincular' END AS estado_imputacion
                 FROM detalle d LEFT JOIN movimientos m ON m.lista_cobro = d.lista_cobro
                 LEFT JOIN (SELECT lista, COUNT(*) AS cantidad FROM cuotas_revertidas GROUP BY lista) cr
                     ON cr.lista = d.lista_cobro
@@ -429,6 +446,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('plan_producto', 'Plan del producto'),
         ('importe_aplicado_centavos', 'Importe aplicado'),
         ('id_movimiento', 'ID movimiento contable'),
+        ('estado_cruce', 'Cruce con cuenta corriente'),
         ('fechageneracion', 'Fecha de generación'),
         ('tipo_prestamo', 'Tipo de préstamo'),
         ('fuente_cobro', 'Origen'),
@@ -446,7 +464,11 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('reversiones_sin_atribuir', 'Impagos sin atribuir al asiento'),
         ('cuota_social_centavos', 'Cuota social verificada'),
         ('comprobante_afip', 'Comprobante AFIP'),
+        ('numero_comprobante', 'N.º de factura / comprobante'),
+        ('tipo_comprobante', 'Tipo de comprobante'),
         ('estado_facturacion', 'Estado de facturación'),
+        ('id_cobro_contable', 'ID cobro contable'),
+        ('id_registro_contable', 'ID registro contable'),
         ('codigo_respuesta', 'Código de respuesta'),
         ('estado_presentacion', 'Estado de presentación'),
         ('motivo_respuesta', 'Motivo informado'),
@@ -505,7 +527,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ('Importe aplicado', 'El total suma cada movimiento verificable una sola vez. Si un asiento agrupa registros y no se puede distribuir el monto, el importe individual queda vacío.'),
                 ('Reversiones del mes', 'Se usa el mes calendario del movimiento de aplicación. Cada impago atribuible se resta una sola vez por asiento, incluso si figura en varias filas del detalle.'),
                 ('Aplicado neto verificable', 'Importe aplicado menos reversiones atribuibles del mismo mes. Los impagos sin atribuir quedan señalados para revisión.'),
-                ('Imputación', 'Si falta una respuesta vinculada o un asiento verificable, la imputación queda sin confirmar.'),
+                ('Cruce con cuenta corriente', 'La respuesta procesada se informa aunque el reporte no pueda vincular el asiento. Para verificar una reversión se requiere un asiento vinculado.'),
             ]
             if consulta.contable:
                 condiciones_rows = [
@@ -545,15 +567,16 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
             else:
                 resumen = libro.add_worksheet('Estado por lista')
                 resumen.set_column(0, 0, 34)
-                resumen.set_column(1, 14, 25)
+                resumen.set_column(1, 15, 25)
                 resumen.set_column(2, 2, len(titulo_cobrado) + 2)
                 resumen.set_column(7, 7, 42)
                 resumen.freeze_panes(1, 0)
-                resumen.write_row(0, 0, ['Lista', 'Registros cobrados', titulo_cobrado, 'Registros aplicados',
-                                          'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Estado de imputación',
+                resumen.write_row(0, 0, ['Lista', 'Registros cobrados', titulo_cobrado, 'Registros con asiento vinculado',
+                                          'Movimientos', 'Aplicado verificable', 'Sin importe individual', 'Cruce con cuenta corriente',
                                           'Movimientos revertidos', 'Revertido verificable del mes', 'Aplicado neto verificable',
                                           'Movimientos con impagos sin atribuir', 'Cuotas con reversión verificada',
-                                          'Cuota social verificada', 'Registros sin desglose de cuota social'], cabecera)
+                                          'Cuota social verificada', 'Registros sin desglose de cuota social',
+                                          'Procesados sin asiento vinculado'], cabecera)
                 grupos = db.execute('SELECT * FROM listas' + (' WHERE lista = ?' if lista else '') + ' ORDER BY lista', params)
                 for i, grupo in enumerate(grupos, 1):
                     resumen.write_row(i, 0, [grupo['lista'], grupo['registros']])
@@ -570,6 +593,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     resumen.write_number(i, 12, grupo['cuotas_revertidas'])
                     resumen.write_number(i, 13, grupo['cuota_social'] / 100, dinero)
                     resumen.write_number(i, 14, grupo['registros_sin_desglose_cs'])
+                    resumen.write_number(i, 15, grupo['registros_procesados_sin_asiento'])
 
             hoja = None
             for i, valores in enumerate(db.execute(f'SELECT * FROM detalle{where} ORDER BY rowid', params)):
@@ -646,7 +670,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 grupos = _resumen_facturacion(db, consulta, lista)
                 total = sum(grupo['registros'] for grupo in grupos)
                 hoja_facturacion = libro.add_worksheet('Facturación')
-                hoja_facturacion.set_column(0, 0, 32)
+                hoja_facturacion.set_column(0, 0, 58)
                 hoja_facturacion.set_column(1, 3, 20)
                 porcentaje = libro.add_format({'num_format': '0.0%'})
                 hoja_facturacion.write_row(0, 0, [
@@ -658,6 +682,10 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                     if total:
                         hoja_facturacion.write_number(fila, 2, cantidad / total, porcentaje)
                     hoja_facturacion.write_number(fila, 3, grupo.get('cobrado', 0) / 100, dinero)
+                hoja_facturacion.write_string(len(grupos) + 2, 0,
+                    'La búsqueda en SC_FE_FACTURA_ORIGEN usa ID cobro contable e ID registro contable.')
+                hoja_facturacion.write_string(len(grupos) + 3, 0,
+                    'Si falta la clave contable, la facturación del registro queda por verificar.')
         estado = 'lista'
     except Exception:
         logger.exception('Falló la exportación de Revisar cobrados')

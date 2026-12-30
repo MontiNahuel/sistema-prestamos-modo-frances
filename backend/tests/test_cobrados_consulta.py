@@ -19,6 +19,7 @@ class RevisarCobradosTests(unittest.TestCase):
         self.db.create_function('TRUNC', 2, lambda n, _: 1 + (int(n) - 1) // 30 * 30)
         self.db.create_function('ADD_MONTHS', 2, lambda n, meses: n + 30 * meses)
         self.db.create_function('TO_CHAR', 1, str)
+        self.db.create_function('LPAD', 3, lambda valor, ancho, relleno: valor.rjust(ancho, relleno))
         self.db.create_function('TO_NUMBER', 1, lambda v: None if v is None else int(v))
         self.db.create_function('REGEXP_LIKE', 2, lambda v, p: v is not None and re.fullmatch(p, v) is not None)
         self.db.create_function('NVL', 2, lambda a, b: b if a is None else a)
@@ -33,7 +34,9 @@ class RevisarCobradosTests(unittest.TestCase):
           CREATE TABLE cobromp(idcobromp,actuafec,idestadocobromp);
           CREATE TABLE cobro(idcobro,idtipocobro,idcanal,idtipoprestamo,fecharecepcion);
           CREATE TABLE cobrodetalle(idcobro,idcobroreg,periodohaber,importe,idprestador,idprestamo,idestadocobro,fechaultact,numerodescuento);
-          CREATE TABLE sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip);
+          CREATE TABLE sc_fe_factura_origen(idcobro,idcobroreg,comprobante_afip,idfactura);
+          CREATE TABLE sc_fe_factura(idfactura,puntoventa,comp_desde,comp_hasta,cae,idtipocomprobante);
+          CREATE TABLE sc_fe_tipocomprobante(idtipocomprobante,descripcion);
           CREATE TABLE prestamocuentacorriente(idprestamoctacte,idcobro,idcobroreg,idprestador,idprestamo,idcuota,idtipomovimiento,fechamovimiento,importe,idestadoctacte,ajuste);
           CREATE TABLE bna_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,estado,importe_cs);
           CREATE TABLE mp_presentacionmensual(idpresentacionmensualenv,idprestador,idprestamo,idcuota,periodohaber,descripcion,importecs,idpresentacionmensualenvreg,idnumerodescuento,importe_ajust,idpersona);
@@ -90,11 +93,13 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(len({(r['fuente_cobro'], r['id_cobro'], r['id_registro']) for r in rows}), 3)
 
     def test_facturas_vinculadas_al_cobro_contable_sin_duplicar_filas(self):
-        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Sin registro de facturación vinculado')
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Clave contable sin coincidencia en SC_FE_FACTURA_ORIGEN')
         self.db.executescript('''
             INSERT INTO sc_fe_factura_origen VALUES
-                (100,1,12345),(100,1,12345),(100,1,-1),
-                (101,1,-1),(101,1,NULL),(101,2,99999),(4,1,88888);
+                (100,1,12345,1),(100,1,12345,2),(100,1,-1,3),
+                (101,1,-1,4),(101,1,NULL,5),(101,2,99999,6),(4,1,88888,7);
+            INSERT INTO sc_fe_factura VALUES (1,7,12345,12345,'12345678901234',6);
+            INSERT INTO sc_fe_tipocomprobante VALUES (6,'Factura B');
         ''')
         filas = {r['lista_cobro']: r['comprobante_afip'] for r in self.query()}
         self.assertEqual(filas, {
@@ -103,9 +108,13 @@ class RevisarCobradosTests(unittest.TestCase):
             'MP / BAPRO - 7': 'no encontrado',
         })
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Registro de facturación sin comprobante válido')
-        self.assertEqual(self.query(lista='BNA / BNA - 8')[0]['estado_facturacion'], 'Origen contable sin verificar')
-        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(101,1,12346),(101,1,12347)')
+        self.assertEqual(self.query(lista='BNA / BNA - 8')[0]['estado_facturacion'], 'Cobro contable sin identificar')
+        bna = self.query(lista='BNA / BNA - 7')[0]
+        self.assertEqual(bna['numero_comprobante'], '00007-00012345')
+        self.assertEqual(bna['tipo_comprobante'], 'Factura B')
+        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(101,1,12346,8),(101,1,12347,9)')
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['comprobante_afip'], '2 comprobantes')
+        self.assertIsNone(self.query(lista='MP / BAPRO - 7')[0]['numero_comprobante'])
         self.assertEqual(len(self.query()), 3)
 
     def test_limite_inclusivo_y_listas_sin_colision_de_bancos(self):
@@ -165,7 +174,7 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['fecha_aplicacion'])
         self.assertIsNone(self.query(lista='BNA / BNA - 8')[0]['cuota_social_verificada'])
         self.db.execute('INSERT INTO prestamocuentacorriente VALUES(13,100,1,66,101,1,2,10.95,69.25,1,1)')
-        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(100,1,12345)')
+        self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(100,1,12345,1)')
         ambiguo = self.query(lista='BNA / BNA - 7')[0]
         self.assertIsNone(ambiguo['fecha_aplicacion'])
         self.assertEqual(ambiguo['comprobante_afip'], '12345')
@@ -183,6 +192,15 @@ class RevisarCobradosTests(unittest.TestCase):
         mp = self.query(lista='MP / BAPRO - 7')[0]
         self.assertEqual((str(bna['dni']), bna['tipo_producto'], bna['plan_producto']), ('11223344', 'Consumo', 'Plan Gold'))
         self.assertEqual(str(mp['dni']), '11223344')
+
+    def test_mp_prioriza_datos_mv_del_mismo_haber_y_fecha_sin_cambiar_la_respuesta(self):
+        self.db.execute("UPDATE mv_prestamos_mora_completa SET nomtabla='Plan histórico' WHERE fechageneracion = 10.5")
+        mp = self.query(lista='MP / BAPRO - 7')[0]
+        self.assertEqual(mp['plan_producto'], 'Plan histórico')
+        self.assertEqual(mp['codigo_respuesta'], 'ok')
+        self.assertEqual(mp['importe_cobrado'], 20.15)
+        self.db.execute("UPDATE mv_prestamos_mora_completa SET periodohaber='202609'")
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['plan_producto'], 'Plan Gold')
 
     def test_cuenta_mp_usa_la_presentacion_exacta_si_falta_cbu_en_respuesta(self):
         self.db.execute('UPDATE cobrompdetalle SET bloque1cbu = NULL')

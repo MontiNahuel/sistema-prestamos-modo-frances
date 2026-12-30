@@ -56,7 +56,9 @@ def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Deci
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
         movimiento, importe_movimiento, estado_lote, *reversiones, prestador, cuota_social,
         *((comprobante, 'Prestador de prueba', '0', 'COBRADO', 'OK', datetime(2026, 11, 4),
-           'Origen contable sin verificar' if comprobante == 'no encontrado' else 'Con comprobante vinculado')
+           'Cobro contable sin identificar' if comprobante == 'no encontrado' else 'Con comprobante vinculado',
+           100 if comprobante != 'no encontrado' else None, 1 if comprobante != 'no encontrado' else None,
+           '00007-00012345' if comprobante == '12345' else None, 'Factura B' if comprobante == '12345' else None)
           if comprobante is not None else ()),
     )
 
@@ -189,7 +191,10 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert params['prestador_id'] == 66
         assert "Tipo ' especial" not in sql
         assert 'mv_prestamos_mora_completa' in sql.lower()
-        lotes = iter([[fila(Decimal('100.27'), comprobante='12345')] * 50 + [fila(Decimal('12.51'), 'Otra lista')], []])
+        confirmado = fila(Decimal('100.27'), comprobante='12345')
+        procesado = fila(Decimal('12.51'), 'Otra lista', movimiento=None, importe_aplicado=None,
+                         importe_movimiento=None, reversiones=(None, None, None, None, None))
+        lotes = iter([[confirmado] * 50 + [procesado], []])
         yield SimpleNamespace(fetchmany=lambda size: next(lotes))
     monkeypatch.setattr(oracle_client, 'cursor_consulta', ejecutar)
     http = client()
@@ -210,6 +215,9 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     assert resultado['filas'][0]['plan_producto'] == 'Plan Gold'
     assert resultado['filas'][0]['importe_aplicado_centavos'] == 7527
     assert resultado['filas'][0]['comprobante_afip'] == '12345'
+    assert resultado['filas'][0]['numero_comprobante'] == '00007-00012345'
+    assert resultado['filas'][0]['id_cobro_contable'] == 100
+    assert resultado['filas'][0]['id_registro_contable'] == 1
     assert resultado['filas'][0]['prestador'] == 'Prestador de prueba'
     assert resultado['filas'][0]['codigo_respuesta'] == '0'
     assert resultado['filas'][0]['fecha_respuesta'] == '2026-11-04T00:00:00'
@@ -218,14 +226,20 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     assert len(resultado['listas']) == 2
     segunda_pagina = http.get(ruta, params={'pagina': 2}).json()
     assert len(segunda_pagina['filas']) == 1
+    assert resultado['filas'][0]['estado_cruce'] == 'Asiento vinculado'
+    assert segunda_pagina['filas'][0]['estado_cruce'] == 'Respuesta procesada · asiento sin vincular'
+    assert segunda_pagina['filas'][0]['reversiones_mes'] is None
+    otra_lista = next(lista for lista in resultado['listas'] if lista['lista'] == 'Otra lista')
+    assert otra_lista['registros_procesados_sin_asiento'] == 1
+    assert otra_lista['estado_imputacion'] == 'Respuestas procesadas · asientos sin vincular'
     assert resultado['facturacion'] == segunda_pagina['facturacion'] == [
+        {'estado_facturacion': 'Cobro contable sin identificar', 'registros': 1, 'cobrado': 1251},
         {'estado_facturacion': 'Con comprobante vinculado', 'registros': 50, 'cobrado': 501350},
-        {'estado_facturacion': 'Origen contable sin verificar', 'registros': 1, 'cobrado': 1251},
     ]
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['cobrado'] == 1251
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['filas'][0]['comprobante_afip'] == 'no encontrado'
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['facturacion'] == [
-        {'estado_facturacion': 'Origen contable sin verificar', 'registros': 1, 'cobrado': 1251},
+        {'estado_facturacion': 'Cobro contable sin identificar', 'registros': 1, 'cobrado': 1251},
     ]
     assert client(operador=8).get(ruta).status_code == 404
 
@@ -242,7 +256,10 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert b'r="A2" t="inlineStr"' in detalle_excel
         assert b'r="B2" t="inlineStr"' in detalle_excel
         assert b'Comprobante AFIP' in detalle_excel and b'>12345<' in detalle_excel
-        assert b'>no encontrado<' in libro.read('xl/worksheets/sheet4.xml')
+        assert b'>00007-00012345<' in detalle_excel and b'>Factura B<' in detalle_excel
+        segunda_hoja = libro.read('xl/worksheets/sheet4.xml')
+        assert b'>no encontrado<' in segunda_hoja
+        assert 'Respuesta procesada · asiento sin vincular'.encode() in segunda_hoja
         assert 'Facturación'.encode() in libro.read('xl/workbook.xml')
         hojas = [libro.read(nombre) for nombre in libro.namelist() if nombre.startswith('xl/worksheets/sheet')]
         facturacion = next(hoja for hoja in hojas if b'Estado del comprobante AFIP' in hoja)

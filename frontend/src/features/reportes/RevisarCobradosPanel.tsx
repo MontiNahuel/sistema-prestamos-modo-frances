@@ -40,6 +40,7 @@ interface ResumenLista {
   registros: number;
   cobrado: number;
   registros_aplicados: number;
+  registros_procesados_sin_asiento?: number;
   cuotas_revertidas: number;
   movimientos_reversion_sin_atribuir: number;
   registros_sin_importe_individual: number;
@@ -121,6 +122,10 @@ function ResumenFacturacion({ grupos, exportar, ocupado, exportando }: {
       </table>
     </div>
     <div className="reportes-barra">
+      <p className="text-sm text-slate-600">
+        El reporte busca el par de IDs del cobro contable en <code>SC_FE_FACTURA_ORIGEN</code>.
+        Si el cobro contable queda sin identificar, su facturación queda por verificar.
+      </p>
       <button type="button" className="reportes-excel" disabled={ocupado || !total} onClick={() => void exportar()}>
         {exportando ? 'Preparando Excel…' : 'Descargar reporte de facturación (.xlsx)'}
       </button>
@@ -555,7 +560,7 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
               <tbody>
                 {resultado.filas.map((f, i) => <tr key={`${pagina}-${i}`}>{columnas.map(c => {
                   if (c.key === 'reversiones_mes') {
-                    if (f.id_movimiento == null) return <td key={c.key}>Sin imputación verificada</td>;
+                    if (f.id_movimiento == null) return <td key={c.key}>Reversión sin verificar</td>;
                     if (!f.reversiones_mes) return <td key={c.key}>Sin reversión vinculada</td>;
                     const sinAtribuir = f.reversiones_sin_atribuir ?? 0;
                     const atribuibles = f.reversiones_mes - sinAtribuir;
@@ -595,12 +600,16 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
           </div>
           <div className="reportes-tabla" tabIndex={0}>
             <table>
-              <thead><tr><th scope="col">Lista / Imputación</th><th scope="col">Cobrado</th></tr></thead>
+              <thead><tr><th scope="col">Lista / Cruce contable</th><th scope="col">Cobrado</th></tr></thead>
               <tbody>{listasVisibles.slice((paginaListas - 1) * POR_PAGINA, paginaListas * POR_PAGINA).map(f =>
                 <tr key={f.lista}>
                   <td className="whitespace-normal min-w-40">
                     <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-blue-700 underline" disabled={ocupado} onClick={() => void cargarPagina(1, f.lista)}>{f.lista}</button>
-                    <p>{f.estado_imputacion} · {f.registros_aplicados}/{f.registros} registros</p>
+                    <p>{f.estado_imputacion}</p>
+                    <p>{f.registros_aplicados}/{f.registros} registros con asiento vinculado</p>
+                    {!!f.registros_procesados_sin_asiento && <p>
+                      Procesados sin asiento vinculado · {f.registros_procesados_sin_asiento.toLocaleString('es-AR')}
+                    </p>}
                     {f.cuotas_revertidas != null && <p className={f.cuotas_revertidas > 0 ? 'font-semibold text-red-800' : undefined}>
                       Cuotas con reversión · {f.cuotas_revertidas.toLocaleString('es-AR')}
                     </p>}

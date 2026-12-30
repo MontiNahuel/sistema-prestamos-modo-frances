@@ -7,7 +7,7 @@ WITH parametros AS (
            CAST(:prestador_id AS NUMBER) AS prestador_id,
            CAST(:lista AS VARCHAR2(400)) AS lista
     FROM dual
-), cuotas_bna AS (
+), cuotas_mv AS (
     SELECT /*+ materialize */ v.idprestamo, v.idcuota, v.fechageneracion,
            v.periodohaber, v.tipo_prestamo, v.prestador,
            CASE WHEN MIN(TRIM(v.tipotabla)) = MAX(TRIM(v.tipotabla))
@@ -23,7 +23,6 @@ WITH parametros AS (
     FROM prestaprod.mv_prestamos_mora_completa v
     CROSS JOIN parametros p
     WHERE (p.fecha_desde IS NULL OR v.fechageneracion >= p.fecha_desde)
-      AND (p.banco_id IS NULL OR p.banco_id = 0)
       AND (p.fecha_fin IS NULL OR v.fechageneracion < p.fecha_fin)
       AND (p.periodo_haber IS NULL OR v.periodohaber = p.periodo_haber)
       AND (p.tipo_prestamo IS NULL OR v.tipo_prestamo = p.tipo_prestamo)
@@ -32,7 +31,7 @@ WITH parametros AS (
     GROUP BY v.idprestamo, v.idcuota, v.fechageneracion, v.periodohaber, v.tipo_prestamo, v.prestador
 ), bna AS (
     SELECT 'BNA' AS fuente_cobro, 'BNA' AS banco,
-           e.idpresentacionmensualenv AS id_lista, e.fechageneracion,
+           e.idpresentacionmensualenv AS id_lista, v.fechageneracion,
            d.idcobrobna AS id_cobro, d.idcobrobnareg AS id_registro,
            d.idprestador, d.idprestamo, d.idcuota, d.importe AS importe_cobrado,
            d.importe AS importe_respuesta, TRIM(d.nrocuenta) AS numero_cuenta,
@@ -54,14 +53,15 @@ WITH parametros AS (
     FROM prestaprod.bna_presentacionmensualenvio e
     JOIN prestaprod.cobrobnadetalle d ON d.idpresentacionmensualenv = e.idpresentacionmensualenv
     JOIN prestaprod.prestador ent ON ent.idprestador = d.idprestador
-    JOIN cuotas_bna v ON v.idprestamo = d.idprestamo AND v.idcuota = d.idcuota
+    JOIN cuotas_mv v ON v.idprestamo = d.idprestamo AND v.idcuota = d.idcuota
                      AND v.fechageneracion = e.fechageneracion AND v.prestador = ent.descripcion
     LEFT JOIN prestaprod.cobrobna h ON h.idcobrobna = d.idcobrobna
     LEFT JOIN prestaprod.prestamo po ON po.idprestador = d.idprestador AND po.idprestamo = d.idprestamo
     LEFT JOIN prestaprod.tablaprestamo t ON t.idtablaprestamo = po.idtablaprestamo
     LEFT JOIN prestaprod.tipotablaprestamo tt ON tt.idtipotablaprestamo = t.idtipotabla
     LEFT JOIN prestaprod.persona per ON per.idpersona = po.idpersona AND per.iddocumento_tipo = 1
-    WHERE TRIM(d.coderror) = '0'
+    CROSS JOIN parametros p
+    WHERE TRIM(d.coderror) = '0' AND (p.banco_id IS NULL OR p.banco_id = 0)
 ), listas_mp AS (
     SELECT /*+ materialize */ e.idpresentacionmensualenv AS id_lista, e.fechageneracion,
            e.periodohaber, e.idcanalcobrosalida, NVL(c.descripcion, 'MP') AS banco,
@@ -123,15 +123,20 @@ WITH parametros AS (
            d.actuafec AS fecha_recepcion, d.idestadocobromp AS estado_lote,
            po.idcanal AS canal_imputacion, e.idtipoprestamo,
            e.periodohaber, m.periodohaber AS periodo_cuota,
-           e.tipo_prestamo, TRIM(tt.descripcion) AS tipo_producto,
-           TRIM(t.descripcion) AS plan_producto,
-           COALESCE(TRIM(CAST(per.documento_nro AS VARCHAR2(32))),
+           e.tipo_prestamo, COALESCE(v.tipo_producto, TRIM(tt.descripcion)) AS tipo_producto,
+           COALESCE(v.plan_producto, TRIM(t.descripcion)) AS plan_producto,
+           COALESCE(v.dni, TRIM(CAST(per.documento_nro AS VARCHAR2(32))),
                     TRIM(CAST(titular.documento_nro AS VARCHAR2(32)))) AS dni,
            d.id_grupo, m.importecs AS cuota_social,
            d.codigo_respuesta, TRIM(m.descripcion) AS estado_presentacion,
            CAST(NULL AS VARCHAR2(4000)) AS motivo_respuesta
     FROM listas_mp e
     JOIN prestaprod.mp_presentacionmensual m ON m.idpresentacionmensualenv = e.id_lista
+    -- La MV aporta datos históricos de la cuota; la respuesta se vincula por el ítem MP.
+    LEFT JOIN prestaprod.prestador ent ON ent.idprestador = m.idprestador
+    LEFT JOIN cuotas_mv v ON v.idprestamo = m.idprestamo AND v.idcuota = m.idcuota
+        AND v.prestador = ent.descripcion AND v.fechageneracion = e.fechageneracion
+        AND v.periodohaber = e.periodohaber AND v.tipo_prestamo = e.tipo_prestamo
     LEFT JOIN mp_unicas d ON d.id_lista = e.id_lista AND d.id_item = m.idpresentacionmensualenvreg
         AND d.idprestador = m.idprestador AND d.idprestamo = m.idprestamo AND d.idcuota = m.idcuota AND d.orden = 1
     LEFT JOIN prestaprod.prestamo po ON po.idprestador = m.idprestador AND po.idprestamo = m.idprestamo
@@ -203,6 +208,21 @@ WITH parametros AS (
         ) claves
     ) pares
     WHERE pares.origenes = 1 AND pares.grupos_cobro = 1
+), comprobantes AS (
+    -- La cabecera fiscal y el origen comparten IDFACTURA.
+    SELECT fo.idcobro, fo.idcobroreg, fo.comprobante_afip,
+           CASE WHEN f.puntoventa > 0 AND TRIM(f.cae) IS NOT NULL
+                     AND fo.comprobante_afip > 0
+                     AND fo.comprobante_afip BETWEEN f.comp_desde AND f.comp_hasta
+                THEN LPAD(TO_CHAR(f.puntoventa), 5, '0') || '-' ||
+                     LPAD(TO_CHAR(fo.comprobante_afip), 8, '0') END AS numero,
+           tc.descripcion AS tipo_comprobante,
+           f.idfactura
+    FROM origen_factura claves
+    JOIN prestaprod.sc_fe_factura_origen fo
+      ON fo.idcobro = claves.id_cobro_contable AND fo.idcobroreg = claves.id_registro_contable
+    LEFT JOIN prestaprod.sc_fe_factura f ON f.idfactura = fo.idfactura
+    LEFT JOIN prestaprod.sc_fe_tipocomprobante tc ON tc.idtipocomprobante = f.idtipocomprobante
 ), facturas AS (
     -- Resolver una vez por detalle contable, incluso si varias respuestas comparten asiento.
     SELECT /*+ materialize */ fo.idcobro, fo.idcobroreg,
@@ -210,10 +230,15 @@ WITH parametros AS (
                WHEN 0 THEN NULL
                WHEN 1 THEN TO_CHAR(MIN(CASE WHEN fo.comprobante_afip <> -1 THEN fo.comprobante_afip END))
                ELSE TO_CHAR(COUNT(DISTINCT CASE WHEN fo.comprobante_afip <> -1 THEN fo.comprobante_afip END)) || ' comprobantes'
-           END AS comprobante_afip
-    FROM origen_factura claves
-    JOIN prestaprod.sc_fe_factura_origen fo
-      ON fo.idcobro = claves.id_cobro_contable AND fo.idcobroreg = claves.id_registro_contable
+           END AS comprobante_afip,
+           CASE COUNT(DISTINCT CASE WHEN fo.numero IS NOT NULL THEN fo.idfactura END)
+               WHEN 0 THEN NULL
+               WHEN 1 THEN MAX(fo.numero)
+               ELSE TO_CHAR(COUNT(DISTINCT CASE WHEN fo.numero IS NOT NULL THEN fo.idfactura END)) || ' comprobantes'
+           END AS numero_comprobante,
+           CASE WHEN COUNT(DISTINCT CASE WHEN fo.numero IS NOT NULL THEN fo.idfactura END) = 1
+                THEN MAX(CASE WHEN fo.numero IS NOT NULL THEN fo.tipo_comprobante END) END AS tipo_comprobante
+    FROM comprobantes fo
     GROUP BY fo.idcobro, fo.idcobroreg
 ), impagos_mes AS (
     -- El impago guarda su propio cobro, no el identificador del pago original.
@@ -279,9 +304,10 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        NVL(TRIM(ent.descripcion), TO_CHAR(r.idprestador)) AS prestador,
        r.codigo_respuesta, r.estado_presentacion, r.motivo_respuesta, r.fecha_recepcion,
        CASE WHEN f.comprobante_afip IS NOT NULL THEN 'Con comprobante vinculado'
-            WHEN o.id_cobro_contable IS NULL THEN 'Origen contable sin verificar'
-            WHEN f.idcobro IS NULL THEN 'Sin registro de facturación vinculado'
-            ELSE 'Registro de facturación sin comprobante válido' END AS estado_facturacion
+            WHEN o.id_cobro_contable IS NULL THEN 'Cobro contable sin identificar'
+            WHEN f.idcobro IS NULL THEN 'Clave contable sin coincidencia en SC_FE_FACTURA_ORIGEN'
+            ELSE 'Registro de facturación sin comprobante válido' END AS estado_facturacion,
+       o.id_cobro_contable, o.id_registro_contable, f.numero_comprobante, f.tipo_comprobante
 FROM reporte r
 LEFT JOIN aplicadas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo
