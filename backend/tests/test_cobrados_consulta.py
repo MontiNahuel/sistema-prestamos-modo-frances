@@ -190,9 +190,15 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=1)], ['MP'])
 
     def test_prestador_filtra_bna_y_mp_y_muestra_su_nombre(self):
+        self.db.executescript("""
+            INSERT INTO prestador VALUES(67,'Otro prestador');
+            INSERT INTO mp_presentacionmensual VALUES(7,67,102,1,'202510','OK',0,2,NULL,30,4);
+        """)
         self.assertEqual({r['prestador'] for r in self.query(prestador_id=66)}, {'Cooperativa'})
         self.assertEqual({r['fuente_cobro'] for r in self.query(prestador_id=66)}, {'MP', 'BNA'})
-        self.assertEqual(self.query(prestador_id=67), [])
+        self.assertEqual([r['prestador'] for r in self.query(prestador_id=67)], ['Otro prestador'])
+        self.assertEqual(len(self.query()), 4)
+        self.assertEqual(self.query(prestador_id=68), [])
 
     def test_rechazado_no_se_vuelve_exitoso_por_otra_respuesta(self):
         self.db.execute("UPDATE cobrobnadetalle SET coderror='NO COBRADO' WHERE idcobrobna=1 AND idcobrobnareg=1")

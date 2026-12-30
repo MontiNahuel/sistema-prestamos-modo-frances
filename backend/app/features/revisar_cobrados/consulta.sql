@@ -26,6 +26,10 @@ WITH parametros AS (
       AND (p.fecha_fin IS NULL OR v.fechageneracion < p.fecha_fin)
       AND (p.periodo_haber IS NULL OR v.periodohaber = p.periodo_haber)
       AND (p.tipo_prestamo IS NULL OR v.tipo_prestamo = p.tipo_prestamo)
+      AND (p.prestador_id IS NULL OR EXISTS (
+          SELECT 1 FROM prestaprod.prestador pe
+          WHERE pe.idprestador = p.prestador_id AND pe.descripcion = v.prestador
+      ))
       AND (UPPER(TRIM(v.estado_presentacion)) IN ('COBRADO', 'BAPRO', 'OK')
            OR UPPER(TRIM(v.motivo_mora)) = 'OK')
     GROUP BY v.idprestamo, v.idcuota, v.fechageneracion, v.periodohaber, v.tipo_prestamo, v.prestador
@@ -51,7 +55,8 @@ WITH parametros AS (
            ) END AS cuota_social,
            TRIM(d.coderror) AS codigo_respuesta, v.estado_presentacion,
            COALESCE(v.motivo_respuesta, TRIM(d.descripcion)) AS motivo_respuesta,
-           CASE WHEN h.idcobro > 0 THEN h.idcobro END AS id_cobro_bna_contable
+           CASE WHEN h.idcobro > 0 THEN h.idcobro END AS id_cobro_bna_contable,
+           po.recargo
     FROM prestaprod.bna_presentacionmensualenvio e
     JOIN prestaprod.cobrobnadetalle d ON d.idpresentacionmensualenv = e.idpresentacionmensualenv
     JOIN prestaprod.prestador ent ON ent.idprestador = d.idprestador
@@ -64,6 +69,7 @@ WITH parametros AS (
     LEFT JOIN prestaprod.persona per ON per.idpersona = po.idpersona AND per.iddocumento_tipo = 1
     CROSS JOIN parametros p
     WHERE TRIM(d.coderror) = '0' AND (p.banco_id IS NULL OR p.banco_id = 0)
+      AND (p.prestador_id IS NULL OR d.idprestador = p.prestador_id)
 ), listas_mp AS (
     SELECT /*+ materialize */ e.idpresentacionmensualenv AS id_lista, e.fechageneracion,
            e.periodohaber, e.idcanalcobrosalida, NVL(c.descripcion, 'MP') AS banco,
@@ -101,7 +107,9 @@ WITH parametros AS (
     FROM listas_mp e
     JOIN prestaprod.cobrompdetalle d ON d.idpresentacionmensualenv = e.id_lista
     LEFT JOIN prestaprod.cobromp h ON h.idcobromp = d.idcobromp
+    CROSS JOIN parametros p
     WHERE UPPER(TRIM(d.coderror)) = 'OK'
+      AND (p.prestador_id IS NULL OR d.idprestador = p.prestador_id)
 ), mp_unicas AS (
     -- Sólo se usa una respuesta para enriquecer el registro de presentación.
     SELECT r.*,
@@ -132,7 +140,7 @@ WITH parametros AS (
            d.id_grupo, m.importecs AS cuota_social,
            d.codigo_respuesta, TRIM(m.descripcion) AS estado_presentacion,
            CAST(NULL AS VARCHAR2(4000)) AS motivo_respuesta,
-           CAST(NULL AS NUMBER) AS id_cobro_bna_contable
+           CAST(NULL AS NUMBER) AS id_cobro_bna_contable, po.recargo
     FROM listas_mp e
     JOIN prestaprod.mp_presentacionmensual m ON m.idpresentacionmensualenv = e.id_lista
     -- La MV aporta datos históricos de la cuota; la respuesta se vincula por el ítem MP.
@@ -148,15 +156,15 @@ WITH parametros AS (
     LEFT JOIN prestaprod.persona per ON per.idpersona = NVL(m.idpersona, po.idpersona)
         AND per.iddocumento_tipo = 1
     LEFT JOIN prestaprod.persona titular ON titular.idpersona = po.idpersona AND titular.iddocumento_tipo = 1
-    WHERE UPPER(TRIM(m.descripcion)) = 'OK'
-       OR (TRIM(m.descripcion) IS NULL AND d.importe IS NOT NULL)
+    CROSS JOIN parametros p
+    WHERE (p.prestador_id IS NULL OR m.idprestador = p.prestador_id)
+      AND (UPPER(TRIM(m.descripcion)) = 'OK' OR (TRIM(m.descripcion) IS NULL AND d.importe IS NOT NULL))
 ), reporte AS (
-    SELECT /*+ materialize */ * FROM bna
-    UNION ALL
-    SELECT * FROM mp
+    SELECT /*+ materialize */ filas.*
+    FROM (SELECT * FROM bna UNION ALL SELECT * FROM mp) filas
 ), grupos AS (
     SELECT fuente_cobro, id_lista, id_cobro, id_grupo, idprestador, idprestamo, idcuota, periodo_cuota,
-           canal_imputacion, idtipoprestamo, fechageneracion, fecha_recepcion, id_cobro_bna_contable,
+           canal_imputacion, idtipoprestamo, fechageneracion, fecha_recepcion, id_cobro_bna_contable, recargo,
            COUNT(*) AS cantidad, SUM(importe_respuesta) AS importe_grupo,
            SUM(NVL(cuota_social, 0)) AS cuota_social,
            COUNT(CASE WHEN importe_cobrado = importe_respuesta
@@ -164,7 +172,7 @@ WITH parametros AS (
     FROM reporte
     WHERE estado_lote = 2 AND fecha_recepcion IS NOT NULL
     GROUP BY fuente_cobro, id_lista, id_cobro, id_grupo, idprestador, idprestamo, idcuota, periodo_cuota,
-             canal_imputacion, idtipoprestamo, fechageneracion, fecha_recepcion, id_cobro_bna_contable
+             canal_imputacion, idtipoprestamo, fechageneracion, fecha_recepcion, id_cobro_bna_contable, recargo
 ), candidatas AS (
     -- Sin enlace directo de respuesta a asiento, sólo se conservan coincidencias unívocas.
     SELECT r.fuente_cobro, r.id_lista, r.id_cobro, r.id_grupo, r.cantidad, r.importe_grupo,
@@ -183,14 +191,13 @@ WITH parametros AS (
         AND d.idestadocobro IN (2, 9)
     JOIN prestaprod.cobro c ON c.idcobro = d.idcobro AND c.idtipocobro = 1
         AND c.idcanal = r.canal_imputacion AND c.idtipoprestamo = r.idtipoprestamo
-    LEFT JOIN prestaprod.prestamo p ON p.idprestador = d.idprestador AND p.idprestamo = d.idprestamo
     JOIN prestaprod.prestamocuentacorriente m ON m.idcobro = d.idcobro AND m.idcobroreg = d.idcobroreg
         AND m.idprestador = r.idprestador AND m.idprestamo = r.idprestamo AND m.idcuota = r.idcuota
         AND m.idtipomovimiento = 2 AND m.idestadoctacte = 1
         -- ImputarCobroEnteAjuste descuenta RECARGO antes de grabar importe y ajuste.
         AND (ROUND(m.importe + NVL(m.ajuste, 0), 2) = ROUND(d.importe, 2)
-             OR (p.recargo > 0 AND ROUND(m.importe + NVL(m.ajuste, 0), 2) =
-                  ROUND(d.importe / NULLIF(1 + p.recargo, 0), 2)))
+             OR (r.recargo > 0 AND ROUND(m.importe + NVL(m.ajuste, 0), 2) =
+                  ROUND(d.importe / NULLIF(1 + r.recargo, 0), 2)))
     WHERE m.fechamovimiento >= TRUNC(r.fechageneracion)
       AND m.fechamovimiento >= TRUNC(c.fecharecepcion)
       AND (
@@ -220,7 +227,7 @@ WITH parametros AS (
     WHERE pares.origenes = 1 AND pares.grupos_cobro = 1
 ), comprobantes AS (
     -- La cabecera fiscal y el origen comparten IDFACTURA.
-    SELECT fo.idcobro, fo.idcobroreg, fo.comprobante_afip,
+    SELECT /*+ materialize */ fo.idcobro, fo.idcobroreg, fo.comprobante_afip,
            CASE WHEN f.puntoventa > 0 AND TRIM(f.cae) IS NOT NULL
                      AND fo.comprobante_afip > 0
                      AND fo.comprobante_afip BETWEEN f.comp_desde AND f.comp_hasta
