@@ -12,13 +12,18 @@ const CANALES = {
   ICBC: 'ICBC',
   COMERCIO: 'Comercio',
 };
-const SIN_FILTROS = { canal: '', empresa_cuit: '', nro_archivo: '', archivo: '', desde: '', hasta: '', tipo_organismo_id: '' };
+const SIN_FILTROS = { canal: '', empresa_cuit: '', prestador_id: '', nro_archivo: '', archivo: '', desde: '', hasta: '', tipo_organismo_id: '' };
 const numero = new Intl.NumberFormat('es-AR');
 const tiposImporte: Record<string, string> = {
   CuotaSocial: 'Cuota social',
   Servicio: 'Servicio',
   Asistodo: 'Asistodo',
 };
+
+interface Prestador {
+  id: number;
+  nombre: string;
+}
 
 interface Presentacion {
   canal: keyof typeof CANALES;
@@ -29,6 +34,7 @@ interface Presentacion {
   fecha_impacto_hasta?: string | null;
   empresa_cuit?: string | null;
   empresa_nombre?: string | null;
+  prestadores?: Prestador[];
   tipo_exportacion: string | null;
   tipo_importe: string | null;
   registros: number | null;
@@ -43,6 +49,8 @@ interface EmpresaPresentada {
 interface Pagina {
   filas: Presentacion[];
   hay_siguiente: boolean;
+  prestadores_disponibles?: Prestador[];
+  prestadores_disponibles_error?: boolean;
 }
 
 interface GrupoOrganismo {
@@ -80,6 +88,11 @@ function tipoImporte(valor: string | null): string {
 /** Conserva la diferencia entre un importe de cero y un importe sin informar. */
 function importe(valor: number | null): string {
   return valor == null ? '—' : formatMoney(valor);
+}
+
+/** Muestra los prestadores comprobados en las cuotas de la lista. */
+function nombresPrestadores(fila: Presentacion): string {
+  return fila.prestadores?.map(prestador => prestador.nombre).join(', ') || 'Sin vínculo verificado';
 }
 
 /** Muestra las personas, registros e importes agrupados en el detalle. */
@@ -155,6 +168,7 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
         <div><dt className="text-slate-600">Generada el</dt><dd className="m-0 font-semibold">{fechaGeneracion(fila.fecha_generacion)}</dd></div>
         <div><dt className="text-slate-600">Impacto / barrido</dt><dd className="m-0 font-semibold">{fechaImpacto(fila)}</dd></div>
         <div><dt className="text-slate-600">Empresa</dt><dd className="m-0 font-semibold">{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</dd></div>
+        <div><dt className="text-slate-600">Prestador</dt><dd className="m-0 font-semibold">{nombresPrestadores(fila)}</dd></div>
         <div><dt className="text-slate-600">Modalidad</dt><dd className="m-0 font-semibold">{fila.tipo_exportacion || '—'}</dd></div>
         <div><dt className="text-slate-600">Tipo de lista</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
         <div><dt className="text-slate-600">Importe presentado</dt><dd className="m-0 font-semibold">{importe(fila.importe_centavos)}</dd></div>
@@ -212,6 +226,7 @@ export function PresentacionesReportePanel() {
   const [errorTipos, setErrorTipos] = useState(false);
   const [empresas, setEmpresas] = useState<EmpresaPresentada[]>([]);
   const [errorEmpresas, setErrorEmpresas] = useState(false);
+  const [prestadores, setPrestadores] = useState<Prestador[]>([]);
   const [error, setError] = useState('');
   const [errorRango, setErrorRango] = useState('');
 
@@ -233,7 +248,11 @@ export function PresentacionesReportePanel() {
       if (valor.trim()) params.set(nombre, valor.trim());
     }
     apiClient<Pagina>(`${BASE}?${params}`, { signal: control.signal })
-      .then(datos => { if (!control.signal.aborted) setResultado(datos); })
+      .then(datos => {
+        if (control.signal.aborted) return;
+        setResultado(datos);
+        if (datos.prestadores_disponibles) setPrestadores(datos.prestadores_disponibles);
+      })
       .catch(err => { if (!control.signal.aborted) setError(err.message); });
     return () => control.abort();
   }, [consulta]);
@@ -286,6 +305,12 @@ export function PresentacionesReportePanel() {
             ))}
           </select>
         </label>
+        <label>Prestador
+          <select value={filtros.prestador_id} disabled={!prestadores.length} onChange={e => cambiarFiltro('prestador_id', e.target.value)}>
+            <option value="">Todos</option>
+            {prestadores.map(prestador => <option key={prestador.id} value={prestador.id}>{prestador.nombre}</option>)}
+          </select>
+        </label>
         <label>Desde
           <input type="date" value={filtros.desde} onChange={e => cambiarFiltro('desde', e.target.value)} />
         </label>
@@ -310,6 +335,7 @@ export function PresentacionesReportePanel() {
         </button>
       </form>
       {errorEmpresas && <div className="reportes-advertencia" role="status">No se pudo cargar el filtro por empresa.</div>}
+      {resultado?.prestadores_disponibles_error && <div className="reportes-advertencia" role="status">No se pudieron verificar los prestadores de las listas.</div>}
       {errorTipos && <div className="reportes-advertencia" role="status">No se pudo cargar el filtro por tipo de organismo.</div>}
       {errorRango && <div className="reportes-error" role="alert">{errorRango}</div>}
       {error && <div className="reportes-error" role="alert">
@@ -322,7 +348,10 @@ export function PresentacionesReportePanel() {
           <div className="reportes-barra">
             <div>
               <h3>Presentaciones</h3>
-              {consulta.filtros.tipo_organismo_id && <p>Los importes y registros corresponden a cada lista completa.</p>}
+              {consulta.filtros.prestador_id && <p>Listas con al menos una cuota vinculada al prestador.</p>}
+              {(consulta.filtros.tipo_organismo_id || consulta.filtros.prestador_id) && (
+                <p>Los importes y registros corresponden a cada lista completa.</p>
+              )}
             </div>
           </div>
           <div className="reportes-tabla" tabIndex={0} aria-label="Presentaciones encontradas">
@@ -330,6 +359,7 @@ export function PresentacionesReportePanel() {
               <thead><tr>
                 <th scope="col">Lista / Canal</th>
                 <th scope="col">Empresa</th>
+                <th scope="col">Prestador</th>
                 <th scope="col">Tipo de lista</th>
                 <th scope="col">Generación</th>
                 <th scope="col">Impacto / barrido</th>
@@ -348,6 +378,7 @@ export function PresentacionesReportePanel() {
                         {fila.nombre_archivo && <p className="break-all">{fila.nombre_archivo}</p>}
                       </td>
                       <td>{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</td>
+                      <td className="whitespace-normal">{nombresPrestadores(fila)}</td>
                       <td className="whitespace-normal">{tipoImporte(fila.tipo_importe)}</td>
                       <td>{fechaGeneracion(fila.fecha_generacion)}</td>
                       <td>{fechaImpacto(fila)}</td>
@@ -356,7 +387,7 @@ export function PresentacionesReportePanel() {
                     </tr>
                   );
                 })}
-                {!resultado.filas.length && <tr><td colSpan={7} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
+                {!resultado.filas.length && <tr><td colSpan={8} className="reportes-sin-datos">No se encontraron presentaciones con estos filtros.</td></tr>}
               </tbody>
             </table>
           </div>

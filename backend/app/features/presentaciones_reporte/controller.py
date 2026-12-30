@@ -9,6 +9,7 @@ from pydantic import BaseModel
 import pyodbc
 
 from app.features.auth.controller import obtener_perfil_verificado
+from app.features.presentaciones_reporte.prestadores import prestadores_por_lista
 from app.features.presentaciones_reporte.repository import (
     Canal,
     listar_empresas_presentadas,
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 NumeroSql = Annotated[int | None, Query(ge=0, le=2147483647)]
 
 
+class Prestador(BaseModel):
+    id: int
+    nombre: str
+
+
 class Presentacion(BaseModel):
     canal: Canal
     nro_archivo: int
@@ -39,11 +45,14 @@ class Presentacion(BaseModel):
     tipo_importe: str | None
     registros: int | None
     importe_centavos: int | None
+    prestadores: list[Prestador]
 
 
 class PaginaPresentaciones(BaseModel):
     filas: list[Presentacion]
     hay_siguiente: bool
+    prestadores_disponibles: list[Prestador]
+    prestadores_disponibles_error: bool
 
 
 class EmpresaPresentada(BaseModel):
@@ -90,18 +99,47 @@ def listar(
     offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
     limite: Annotated[int, Query(ge=1, le=100)] = 50,
     empresa_cuit: Annotated[str | None, Query(pattern=r"^[0-9]{11}$")] = None,
+    prestador_id: Annotated[int | None, Query(gt=0)] = None,
 ):
     """Lista presentaciones generadas en SQL según los filtros aplicados."""
     if desde and hasta and desde > hasta:
         raise HTTPException(422, "La fecha desde debe ser anterior o igual a la fecha hasta.")
+    error_prestadores = False
+    try:
+        por_lista = prestadores_por_lista()
+    except (pyodbc.Error, RuntimeError):
+        logger.exception("No se pudieron verificar los prestadores de las presentaciones")
+        if prestador_id is not None:
+            raise HTTPException(503, "No se pudo consultar el filtro por prestador.") from None
+        por_lista = {}
+        error_prestadores = True
+
+    listas_prestador = None
+    if prestador_id is not None:
+        listas_prestador = [lista for lista, prestadores in por_lista.items() if prestador_id in prestadores]
     try:
         filas, hay_siguiente = listar_presentaciones(
             canal, nro_archivo, archivo, desde, hasta, tipo_organismo_id, offset, limite,
             empresa_cuit=empresa_cuit,
+            listas_prestador=listas_prestador,
         )
     except (pyodbc.Error, RuntimeError):
         raise error_sql() from None
-    return PaginaPresentaciones(filas=filas, hay_siguiente=hay_siguiente)
+    catalogo = {}
+    for prestadores in por_lista.values():
+        catalogo.update(prestadores)
+    for fila in filas:
+        prestadores = por_lista.get((fila["canal"], fila["nro_archivo"]), {})
+        fila["prestadores"] = [{"id": codigo, "nombre": nombre} for codigo, nombre in sorted(prestadores.items())]
+    return PaginaPresentaciones(
+        filas=filas,
+        hay_siguiente=hay_siguiente,
+        prestadores_disponibles=[
+            Prestador(id=codigo, nombre=nombre)
+            for codigo, nombre in sorted(catalogo.items(), key=lambda par: (par[1], par[0]))
+        ],
+        prestadores_disponibles_error=error_prestadores,
+    )
 
 
 @router.get("/empresas", response_model=list[EmpresaPresentada])

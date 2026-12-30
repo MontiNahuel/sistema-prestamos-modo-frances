@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+import json
 from typing import Literal
 
 from app.integrations.coopya_db_client import coopya_db_client
@@ -143,8 +144,11 @@ def listar_presentaciones(
     offset: int,
     limite: int,
     empresa_cuit: str | None = None,
+    listas_prestador: list[tuple[Canal, int]] | None = None,
 ) -> tuple[list[dict], bool]:
     """Filtra cabeceras completas y devuelve una página en orden de generación."""
+    if listas_prestador == []:
+        return [], False
     canales = [canal] if canal else list(AUDITORIAS)
     if empresa_cuit:
         canales = [codigo for codigo in canales if AUDITORIAS[codigo].campo_cuit_empresa]
@@ -171,6 +175,16 @@ def listar_presentaciones(
         bloques.append(sql)
 
     condiciones = []
+    if listas_prestador is not None:
+        condiciones.append("""
+            EXISTS (
+                SELECT 1 FROM OPENJSON(?) WITH (canal varchar(20), numero int) listas
+                WHERE listas.canal = a.Canal AND listas.numero = a.NroArchivo
+            )
+        """)
+        parametros.append(json.dumps([
+            {"canal": codigo, "numero": numero} for codigo, numero in listas_prestador
+        ]))
     if empresa_cuit:
         condiciones.append("a.EmpresaCuit = ?")
         parametros.append(empresa_cuit)
