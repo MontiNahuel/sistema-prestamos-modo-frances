@@ -19,7 +19,7 @@ class Auditoria:
     tabla_detalle: str | None = None
     total: str | None = None
     generada: str = "1 = 1"
-    campo_cuit_empresa: str | None = None
+    cuit_empresa: str | None = None  # Expresión SQL sobre la auditoría "a".
     campo_nombre_empresa: str | None = None
 
     @property
@@ -30,11 +30,20 @@ class Auditoria:
         return self.tabla, "d.NroArchivo = a.NroArchivo"
 
 
+# Nación no guarda el CUIT: la empresa se reconoce por la cuenta donde se acreditan los débitos.
+# Titulares según PRESTAPROD.BNA_PRESENTACIONPARAMETROS. Otra cuenta queda sin identificar.
+CUIT_POR_CUENTA_NACION = """
+    CASE CONCAT(LTRIM(RTRIM(a.Cab_Casa)), LTRIM(RTRIM(a.Cab_Cuenta)))
+        WHEN '00850005502347' THEN '30663334014' -- Claugel
+    END
+"""
+
+
 AUDITORIAS: dict[Canal, Auditoria] = {
     "BAPRO": Auditoria(
         "PresentacionBaproAuditoria", "Importe", "FechaVencimiento",
         generada="COALESCE(a.TipoExportacion, '') NOT IN ('Externo', 'Externa')",
-        campo_cuit_empresa="CuitEmpresa",
+        cuit_empresa="a.CuitEmpresa",
         campo_nombre_empresa="NombreEmpresa",
     ),
     "NACION": Auditoria(
@@ -46,12 +55,13 @@ AUDITORIAS: dict[Canal, Auditoria] = {
                         SELECT 1 FROM dbo.PresentacionNacionArchivos f
                         WHERE f.NroArchivo = a.NroArchivo AND f.Tipo = 'Externa'
                     )""",
+        cuit_empresa=CUIT_POR_CUENTA_NACION,
     ),
     "ICBC": Auditoria(
         "PresentacionIcbcAuditoria", "Det_MontoDebito", "Cab_FechaVencimiento",
         "PresentacionIcbcAuditoriaDetalle",
         "Pie_SumatoriaMontosIndividuales",
-        campo_cuit_empresa="Cab_CuitOriginante",
+        cuit_empresa="a.Cab_CuitOriginante",
     ),
     "COMERCIO": Auditoria("PresentacionComercioAuditoria", "Importe", "FechaVencimiento"),
 }
@@ -98,8 +108,8 @@ def cabeceras(canal: Canal, auditoria: Auditoria, por_numero: bool) -> str:
         fecha_iso = f"SUBSTRING({fecha_archivo}, 5, 4) + SUBSTRING({fecha_archivo}, 3, 2) + LEFT({fecha_archivo}, 2)"
     fecha = f"TRY_CONVERT(date, CASE WHEN LEN({fecha_archivo}) = 8 THEN {fecha_iso} END, 112)"
     cuit = "CAST(NULL AS varchar(11))"
-    if auditoria.campo_cuit_empresa:
-        valor = f"LTRIM(RTRIM(a.{auditoria.campo_cuit_empresa}))"
+    if auditoria.cuit_empresa:
+        valor = f"LTRIM(RTRIM({auditoria.cuit_empresa}))"
         cuit = f"CASE WHEN LEN({valor}) = 11 AND {valor} NOT LIKE '%[^0-9]%' THEN {valor} END"
     nombre_empresa = "CAST(NULL AS varchar(200))"
     if auditoria.campo_nombre_empresa:
@@ -151,7 +161,7 @@ def listar_presentaciones(
         return [], False
     canales = [canal] if canal else list(AUDITORIAS)
     if empresa_cuit:
-        canales = [codigo for codigo in canales if AUDITORIAS[codigo].campo_cuit_empresa]
+        canales = [codigo for codigo in canales if AUDITORIAS[codigo].cuit_empresa]
         if not canales:
             return [], False
     bloques = []
@@ -224,7 +234,7 @@ def listar_empresas_presentadas() -> list[dict]:
     bloques = [
         cabeceras(canal, auditoria, por_numero=False)
         for canal, auditoria in AUDITORIAS.items()
-        if auditoria.campo_cuit_empresa
+        if auditoria.cuit_empresa
     ]
     origen = " UNION ALL ".join(bloques)
     with cursor_coopya() as cursor:

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 import pyodbc
 
 from app.features.auth.controller import obtener_perfil_verificado
-from app.features.presentaciones_reporte.prestadores import prestadores_por_lista
+from app.features.presentaciones_reporte.prestadores import Origen, prestadores_por_lista
 from app.features.presentaciones_reporte.repository import (
     Canal,
     listar_empresas_presentadas,
@@ -46,6 +46,7 @@ class Presentacion(BaseModel):
     registros: int | None
     importe_centavos: int | None
     prestadores: list[Prestador]
+    prestadores_origen: Origen | None
 
 
 class PaginaPresentaciones(BaseModel):
@@ -116,7 +117,9 @@ def listar(
 
     listas_prestador = None
     if prestador_id is not None:
-        listas_prestador = [lista for lista, prestadores in por_lista.items() if prestador_id in prestadores]
+        listas_prestador = [
+            lista for lista, dato in por_lista.items() if prestador_id in dato.prestadores
+        ]
     try:
         filas, hay_siguiente = listar_presentaciones(
             canal, nro_archivo, archivo, desde, hasta, tipo_organismo_id, offset, limite,
@@ -126,11 +129,18 @@ def listar(
     except (pyodbc.Error, RuntimeError):
         raise error_sql() from None
     catalogo = {}
-    for prestadores in por_lista.values():
-        catalogo.update(prestadores)
+    for dato in por_lista.values():
+        catalogo.update(dato.prestadores)
     for fila in filas:
-        prestadores = por_lista.get((fila["canal"], fila["nro_archivo"]), {})
-        fila["prestadores"] = [{"id": codigo, "nombre": nombre} for codigo, nombre in sorted(prestadores.items())]
+        dato = por_lista.get((fila["canal"], fila["nro_archivo"]))
+        origen = dato.origen if dato else None
+        if origen is None and fila["tipo_importe"] == "CuotaSocial":
+            origen = "solo_cuota_social"
+        fila["prestadores_origen"] = origen
+        fila["prestadores"] = [
+            {"id": codigo, "nombre": nombre}
+            for codigo, nombre in sorted(dato.prestadores.items() if dato else ())
+        ]
     return PaginaPresentaciones(
         filas=filas,
         hay_siguiente=hay_siguiente,

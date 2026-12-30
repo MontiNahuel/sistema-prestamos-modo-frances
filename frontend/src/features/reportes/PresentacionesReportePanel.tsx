@@ -35,6 +35,7 @@ interface Presentacion {
   empresa_cuit?: string | null;
   empresa_nombre?: string | null;
   prestadores?: Prestador[];
+  prestadores_origen?: 'cuotas' | 'personas' | 'solo_cuota_social' | null;
   tipo_exportacion: string | null;
   tipo_importe: string | null;
   registros: number | null;
@@ -90,9 +91,14 @@ function importe(valor: number | null): string {
   return valor == null ? '—' : formatMoney(valor);
 }
 
-/** Muestra los prestadores comprobados en las cuotas de la lista. */
-function nombresPrestadores(fila: Presentacion): string {
-  return fila.prestadores?.map(prestador => prestador.nombre).join(', ') || 'Sin vínculo verificado';
+/** Muestra los prestadores de la lista y aclara cuando se dedujeron o no corresponden. */
+function PrestadoresLista({ fila }: { fila: Presentacion }) {
+  const nombres = fila.prestadores?.map(prestador => prestador.nombre).join(', ');
+  if (nombres) return <>
+    {nombres}
+    {fila.prestadores_origen === 'personas' && <small className="block font-normal text-slate-600">Según los préstamos de las personas</small>}
+  </>;
+  return <>{fila.prestadores_origen === 'solo_cuota_social' ? 'No lleva servicios' : 'Sin identificar'}</>;
 }
 
 /** Muestra las personas, registros e importes agrupados en el detalle. */
@@ -168,7 +174,7 @@ function DetalleLateral({ fila, cerrar }: { fila: Presentacion; cerrar: () => vo
         <div><dt className="text-slate-600">Generada el</dt><dd className="m-0 font-semibold">{fechaGeneracion(fila.fecha_generacion)}</dd></div>
         <div><dt className="text-slate-600">Impacto / barrido</dt><dd className="m-0 font-semibold">{fechaImpacto(fila)}</dd></div>
         <div><dt className="text-slate-600">Empresa</dt><dd className="m-0 font-semibold">{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</dd></div>
-        <div><dt className="text-slate-600">Prestador</dt><dd className="m-0 font-semibold">{nombresPrestadores(fila)}</dd></div>
+        <div><dt className="text-slate-600">Prestador</dt><dd className="m-0 font-semibold"><PrestadoresLista fila={fila} /></dd></div>
         <div><dt className="text-slate-600">Modalidad</dt><dd className="m-0 font-semibold">{fila.tipo_exportacion || '—'}</dd></div>
         <div><dt className="text-slate-600">Tipo de lista</dt><dd className="m-0 font-semibold">{tipoImporte(fila.tipo_importe)}</dd></div>
         <div><dt className="text-slate-600">Importe presentado</dt><dd className="m-0 font-semibold">{importe(fila.importe_centavos)}</dd></div>
@@ -348,7 +354,7 @@ export function PresentacionesReportePanel() {
           <div className="reportes-barra">
             <div>
               <h3>Presentaciones</h3>
-              {consulta.filtros.prestador_id && <p>Listas con al menos una cuota vinculada al prestador.</p>}
+              {consulta.filtros.prestador_id && <p>Listas con servicios de este prestador.</p>}
               {(consulta.filtros.tipo_organismo_id || consulta.filtros.prestador_id) && (
                 <p>Los importes y registros corresponden a cada lista completa.</p>
               )}
@@ -378,7 +384,7 @@ export function PresentacionesReportePanel() {
                         {fila.nombre_archivo && <p className="break-all">{fila.nombre_archivo}</p>}
                       </td>
                       <td>{fila.empresa_nombre || fila.empresa_cuit || 'Sin identificar'}</td>
-                      <td className="whitespace-normal">{nombresPrestadores(fila)}</td>
+                      <td className="whitespace-normal"><PrestadoresLista fila={fila} /></td>
                       <td className="whitespace-normal">{tipoImporte(fila.tipo_importe)}</td>
                       <td>{fechaGeneracion(fila.fecha_generacion)}</td>
                       <td>{fechaImpacto(fila)}</td>
