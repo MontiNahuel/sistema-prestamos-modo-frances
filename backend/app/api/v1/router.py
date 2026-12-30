@@ -10,6 +10,7 @@ from app.features.presentaciones_bapro.controller import router as presentacione
 from app.features.presentaciones_bna.controller import router as presentaciones_bna_router
 from app.features.empresas.controller import router as empresas_router
 from app.features.respuestas_bancarias.controller import router as respuestas_router
+from app.features.cuotas_coopya.controller import router as cuotas_coopya_router
 from app.features.cuotas_sociales.controller import router as cuotas_sociales_router
 from app.features.reportes_extra.controller import router as reportes_extra_router
 from app.features.revisar_cobrados.controller import router as revisar_cobrados_router
@@ -34,6 +35,7 @@ router.include_router(empresas_router)
 router.include_router(respuestas_router)
 router.include_router(cuotas_sociales_router)
 router.include_router(reportes_extra_router)
+router.include_router(cuotas_coopya_router)
 router.include_router(revisar_cobrados_router)
 router.include_router(proyeccion_cuota_social_router)
 router.include_router(filtros_masivos_router)

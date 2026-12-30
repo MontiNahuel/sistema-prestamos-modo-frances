@@ -16,7 +16,7 @@ import { CuotasSocialesAdminPanel } from './components/abm/cuotas_sociales/Cuota
 import { getConfiguracionCuotaSocial } from './services/api/cuotasSocialesApi';
 import { ReportesPanel } from './features/reportes/ReportesPanel';
 import { ReportesExtraPanel } from './features/reportes_extra/ReportesExtraPanel';
-import { ReportesMonolitoPanel } from './features/reportes_monolito/ReportesMonolitoPanel';
+import { ReportesComplementariosPanel } from './features/reportes_monolito/ReportesComplementariosPanel';
 import { ImputacionPanel } from './features/imputaciones/ImputacionPanel';
 import { AuditoriaPanel } from './components/auditoria/AuditoriaPanel';
 import { PresentacionesBaproPanel } from './components/presentaciones_bapro/PresentacionesBaproPanel';
@@ -566,7 +566,7 @@ export default function App() {
         )}
 
         {currentTab === 'reportes_extra' && <ReportesExtraPanel />}
-        {currentTab === 'reportes_monolito' && <ReportesMonolitoPanel />}
+        {currentTab === 'reportes_monolito' && <ReportesComplementariosPanel />}
 
         {/* Pestaña: Imputación de respuestas bancarias */}
         {currentTab === 'imputacion' && <ImputacionPanel />}
