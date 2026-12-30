@@ -87,17 +87,16 @@ interface DatosCobrados {
   listas?: ResumenLista[];
   pendientes?: ListaPendiente[];
   filas_pendientes?: RegistroPendiente[];
-  facturacion?: { con_comprobante: 0 | 1; registros: number; cobrado: number }[];
+  facturacion?: { estado_facturacion: string; registros: number; cobrado: number }[];
 }
 
-function ResumenFacturacion({ grupos }: { grupos: NonNullable<DatosCobrados['facturacion']> }) {
-  const conComprobante = grupos.find(grupo => grupo.con_comprobante === 1);
-  const sinComprobante = grupos.find(grupo => grupo.con_comprobante === 0);
-  const total = (conComprobante?.registros ?? 0) + (sinComprobante?.registros ?? 0);
-  const filas = [
-    { titulo: 'Con comprobante vinculado', registros: conComprobante?.registros ?? 0, cobrado: conComprobante?.cobrado ?? 0 },
-    { titulo: 'Comprobante no encontrado', registros: sinComprobante?.registros ?? 0, cobrado: sinComprobante?.cobrado ?? 0 },
-  ];
+function ResumenFacturacion({ grupos, exportar, ocupado, exportando }: {
+  grupos: NonNullable<DatosCobrados['facturacion']>;
+  exportar: () => Promise<void>;
+  ocupado: boolean;
+  exportando: boolean;
+}) {
+  const total = grupos.reduce((suma, grupo) => suma + grupo.registros, 0);
   return <section className="reportes-resultado mt-5" aria-label="Resumen de facturación">
     <div className="reportes-barra">
       <h3>Resumen de facturación</h3>
@@ -111,13 +110,20 @@ function ResumenFacturacion({ grupos }: { grupos: NonNullable<DatosCobrados['fac
           <th scope="col">% del total</th>
           <th scope="col">Importe cobrado</th>
         </tr></thead>
-        <tbody>{filas.map(fila => <tr key={fila.titulo}>
-          <td>{fila.titulo}</td>
+        <tbody>{grupos.map(fila => <tr key={fila.estado_facturacion}>
+          <td>{fila.estado_facturacion}</td>
           <td>{fila.registros.toLocaleString('es-AR')}</td>
           <td>{total ? (fila.registros / total).toLocaleString('es-AR', { style: 'percent', maximumFractionDigits: 1 }) : '—'}</td>
           <td>{formatMoney(fila.cobrado)}</td>
-        </tr>)}</tbody>
+        </tr>)}
+          {!total && <tr><td colSpan={4}>Sin cobros para los filtros aplicados.</td></tr>}
+        </tbody>
       </table>
+    </div>
+    <div className="reportes-barra">
+      <button type="button" className="reportes-excel" disabled={ocupado || !total} onClick={() => void exportar()}>
+        {exportando ? 'Preparando Excel…' : 'Descargar reporte de facturación (.xlsx)'}
+      </button>
     </div>
   </section>;
 }
@@ -204,17 +210,21 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
     apiClient<{ id: number; nombre: string }[]>(`${URL_REPORTE}/bancos${queryCatalogo}`, { signal: control.signal, cache: 'no-store' })
       .then(datos => { if (!control.signal.aborted) setBancos(datos); })
       .catch(err => { if (!control.signal.aborted) setErrorBancos(mensajeConsulta(err, 'No se pudieron cargar los bancos.')); });
+    const opciones = { signal: control.signal, cache: 'no-store' } as const;
+    apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/prestadores`, opciones)
+      .then(prestadores => {
+        if (!control.signal.aborted) setCatalogosLiquidacion(datos => ({ ...datos, prestadores }));
+      })
+      .catch(err => {
+        if (!control.signal.aborted) setErrorLiquidacion(mensajeConsulta(err, 'No se pudieron cargar los prestadores.'));
+      });
     if (porMovimiento) {
-      const opciones = { signal: control.signal, cache: 'no-store' } as const;
-      Promise.all([
-        apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/prestadores`, opciones),
-        apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/tipos-cobro`, opciones),
-      ])
-        .then(([prestadores, tiposCobro]) => {
-          if (!control.signal.aborted) setCatalogosLiquidacion({ prestadores, tiposCobro });
+      apiClient<OpcionCatalogo[]>(`${URL_REPORTE}/tipos-cobro`, opciones)
+        .then(tiposCobro => {
+          if (!control.signal.aborted) setCatalogosLiquidacion(datos => ({ ...datos, tiposCobro }));
         })
         .catch(err => {
-          if (!control.signal.aborted) setErrorLiquidacion(mensajeConsulta(err, 'No se pudieron cargar los filtros de liquidación.'));
+          if (!control.signal.aborted) setErrorLiquidacion(mensajeConsulta(err, 'No se pudieron cargar los tipos de cobro.'));
         });
     }
     return () => control.abort();
@@ -285,12 +295,12 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
           solo_reversiones: filtrosConsulta.solo_reversiones,
           incluir_cuota_social: filtrosConsulta.incluir_cuota_social,
           periodo_haber: filtrosConsulta.periodo_haber || null,
+          prestador_id: filtrosConsulta.prestador ? Number(filtrosConsulta.prestador) : null,
           ...(porMovimiento
             ? {
               liquidacion: true,
               movimiento_desde: filtrosConsulta.fecha_desde || null,
               movimiento_hasta: filtrosConsulta.fecha_hasta || null,
-              prestador_id: filtrosConsulta.prestador ? Number(filtrosConsulta.prestador) : null,
               tipo_cobro_id: filtrosConsulta.tipo_cobro ? Number(filtrosConsulta.tipo_cobro) : null,
               estado_cuota: filtrosConsulta.estado_cuota ? Number(filtrosConsulta.estado_cuota) : null,
             }
@@ -402,13 +412,13 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
           {cargandoTipos && <option disabled>Cargando tipos…</option>}
         </select>
       </label>
-      {porMovimiento && <>
         <label>Prestador
           <select disabled={filtrosBloqueados} value={filtros.prestador} onChange={e => cambiar({ prestador: e.target.value })}>
             <option value="">Todos los prestadores</option>
             {catalogosLiquidacion.prestadores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
           </select>
         </label>
+      {porMovimiento && <>
         <label>Tipo de cobro
           <select disabled={filtrosBloqueados} value={filtros.tipo_cobro} onChange={e => cambiar({ tipo_cobro: e.target.value })}>
             <option value="">Todos los tipos de cobro</option>
@@ -606,7 +616,9 @@ export function RevisarCobradosPanel({ periodoMovimiento, abrirCobranzaAplicada 
           {paginasListas > 1 && <Paginacion pagina={paginaListas} paginas={paginasListas} cambiar={setPaginaListas} />}
         </aside>}
       </div>
-      {!porMovimiento && resultado.facturacion && <ResumenFacturacion grupos={resultado.facturacion} />}
+      {!porMovimiento && resultado.facturacion && <ResumenFacturacion
+        grupos={resultado.facturacion} exportar={exportar} ocupado={ocupado} exportando={exportando}
+      />}
       {!porMovimiento && <aside className="reportes-notas"><h4>Criterios de la consulta</h4><ul>{notas.map(n => <li key={n}>{n}</li>)}</ul></aside>}
     </>}
   </>;

@@ -137,10 +137,12 @@ def _convertir(fila, consulta: Consulta):
         (tipo_cobro, capital, interes, iva, ajuste, recargo,
          prestador, periodo_lote, importe_cuota, tipo_operacion, propietario, apellido, nombre) = adicionales
         comprobante_afip = None
+        codigo_respuesta = estado_presentacion = motivo_respuesta = fecha_respuesta = estado_facturacion = None
     else:
-        comprobante_afip, = adicionales
+        (comprobante_afip, prestador, codigo_respuesta, estado_presentacion,
+         motivo_respuesta, fecha_respuesta, estado_facturacion) = adicionales
         tipo_cobro = capital = interes = iva = ajuste = recargo = None
-        prestador = periodo_lote = importe_cuota = tipo_operacion = propietario = apellido = nombre = None
+        periodo_lote = importe_cuota = tipo_operacion = propietario = apellido = nombre = None
     return (
         origen, banco, lista, id_lista, cobrado, id_cobro, id_registro, prestamo, cuota,
         periodo, generacion.isoformat() if generacion else None, tipo, aplicacion.isoformat() if aplicacion else None, cuenta, producto,
@@ -154,6 +156,9 @@ def _convertir(fila, consulta: Consulta):
         *(_centavos(x) if x is not None else None for x in (capital, interes, iva, ajuste, recargo)),
         prestador, periodo_lote, _centavos(importe_cuota) if importe_cuota is not None else None,
         tipo_operacion, propietario, apellido, nombre, comprobante_afip,
+        codigo_respuesta, estado_presentacion, motivo_respuesta,
+        fecha_respuesta.isoformat() if fecha_respuesta else None,
+        estado_facturacion,
     )
 
 
@@ -187,7 +192,9 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     capital_centavos INTEGER, interes_centavos INTEGER, iva_centavos INTEGER,
                     ajuste_centavos INTEGER, recargo_centavos INTEGER,
                     prestador TEXT, periodo_lote TEXT, importe_cuota_centavos INTEGER,
-                    tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT, comprobante_afip TEXT
+                    tipo_operacion TEXT, propietario TEXT, apellido TEXT, nombre TEXT, comprobante_afip TEXT,
+                    codigo_respuesta TEXT, estado_presentacion TEXT, motivo_respuesta TEXT, fecha_respuesta TEXT,
+                    estado_facturacion TEXT
                 )
             ''')
             with oracle_client.cursor_consulta(sql, parametros, lote=5000, timeout_ms=TIMEOUT_ORACLE_MS) as cursor:
@@ -196,7 +203,7 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                     if not lote or consulta.cancelada.is_set():
                         break
                     db.executemany(
-                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 43) + ')',
+                        'INSERT INTO detalle VALUES (' + ', '.join(['?'] * 48) + ')',
                         (_convertir(fila, consulta) for fila in lote),
                     )
             _verificar_vigencia(consulta)
@@ -250,11 +257,11 @@ def _cargar(consulta: Consulta, sql: str, parametros: dict) -> None:
                 CREATE UNIQUE INDEX ix_listas ON listas(lista);
                 CREATE TABLE facturacion_por_lista AS
                 SELECT lista_cobro AS lista, CASE WHEN reversiones_mes > 0 THEN 1 ELSE 0 END AS con_reversion,
-                       CASE WHEN comprobante_afip <> 'no encontrado' THEN 1 ELSE 0 END AS con_comprobante,
+                       estado_facturacion,
                        COUNT(*) AS registros, SUM(importe_cobrado_centavos) AS cobrado
                 FROM detalle
-                WHERE comprobante_afip IS NOT NULL
-                GROUP BY lista, con_reversion, con_comprobante;
+                WHERE estado_facturacion IS NOT NULL
+                GROUP BY lista, con_reversion, estado_facturacion;
                 CREATE TABLE detalle_pendiente (
                     lista TEXT NOT NULL, periodohaber TEXT, fechageneracion TEXT NOT NULL,
                     id_registro INTEGER, idprestamo INTEGER, idcuota INTEGER, tipo_prestamo TEXT,
@@ -327,6 +334,16 @@ def _filtros_detalle(consulta: Consulta, lista: str | None) -> tuple[str, tuple]
     return (' WHERE ' + ' AND '.join(filtros) if filtros else '', (lista,) if lista else ())
 
 
+def _resumen_facturacion(db: sqlite3.Connection, consulta: Consulta, lista: str | None) -> list[dict]:
+    return [dict(grupo) for grupo in db.execute(
+        '''SELECT estado_facturacion, SUM(registros) AS registros, SUM(cobrado) AS cobrado
+           FROM facturacion_por_lista
+           WHERE (? IS NULL OR lista = ?) AND (? = 0 OR con_reversion = 1)
+           GROUP BY estado_facturacion ORDER BY estado_facturacion''',
+        (lista or None, lista or None, int(bool(consulta.filtros.get('solo_reversiones')))),
+    )]
+
+
 def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: bool, pagina_pendiente: int = 1) -> dict:
     if consulta.estado != 'lista':
         return {'estado': consulta.estado}
@@ -371,13 +388,7 @@ def detalle(consulta: Consulta, pagina: int, lista: str | None, incluir_listas: 
             'filas_pendientes': [dict(f) for f in filas_pendientes],
         }
         if not consulta.contable:
-            respuesta['facturacion'] = [dict(grupo) for grupo in db.execute(
-                '''SELECT con_comprobante, SUM(registros) AS registros, SUM(cobrado) AS cobrado
-                   FROM facturacion_por_lista
-                   WHERE (? IS NULL OR lista = ?) AND (? = 0 OR con_reversion = 1)
-                   GROUP BY con_comprobante''',
-                (lista or None, lista or None, int(bool(consulta.filtros.get('solo_reversiones')))),
-            )]
+            respuesta['facturacion'] = _resumen_facturacion(db, consulta, lista)
         if incluir_listas:
             respuesta['listas'] = [dict(f) for f in db.execute('SELECT * FROM listas ORDER BY lista')]
             respuesta['pendientes'] = [dict(f) for f in db.execute('SELECT * FROM pendientes ORDER BY fechageneracion, lista')]
@@ -413,6 +424,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('fecha_movimiento', 'Fecha de movimiento'),
         ('importe_cobrado_centavos', titulo_cobrado),
         ('idprestamo', 'ID préstamo'),
+        ('prestador', 'Prestador'),
         ('tipo_producto', 'Tipo de producto'),
         ('plan_producto', 'Plan del producto'),
         ('importe_aplicado_centavos', 'Importe aplicado'),
@@ -434,6 +446,11 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
         ('reversiones_sin_atribuir', 'Impagos sin atribuir al asiento'),
         ('cuota_social_centavos', 'Cuota social verificada'),
         ('comprobante_afip', 'Comprobante AFIP'),
+        ('estado_facturacion', 'Estado de facturación'),
+        ('codigo_respuesta', 'Código de respuesta'),
+        ('estado_presentacion', 'Estado de presentación'),
+        ('motivo_respuesta', 'Motivo informado'),
+        ('fecha_respuesta', 'Recepción de respuesta'),
     )
     if consulta.contable:
         columnas = (
@@ -478,6 +495,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 ] if consulta.filtros.get('movimiento_desde') else []),
                 ('Tipo de préstamo', consulta.filtros.get('tipo_prestamo') or 'Todos'),
                 ('Banco / canal', banco),
+                ('Prestador', consulta.filtros.get('prestador_id') or 'Todos'),
                 ('Lista', lista or 'Todas'),
                 ('Detalle', 'Sólo registros con impagos del mismo mes' if consulta.filtros.get('solo_reversiones') else 'Todos los registros del modo consultado'),
                 ('Consulta', consulta.generado),
@@ -572,7 +590,7 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                         continue
                     if campo.endswith('_centavos'):
                         hoja.write_number(fila + 1, columna, valor / 100, dinero)
-                    elif campo in ('fecha_aplicacion', 'fecha_movimiento', 'fechageneracion',
+                    elif campo in ('fecha_aplicacion', 'fecha_movimiento', 'fechageneracion', 'fecha_respuesta',
                                    'primera_reversion_mes', 'ultima_reversion_mes'):
                         hoja.write_datetime(fila + 1, columna, datetime.fromisoformat(valor), fecha)
                     elif campo in ('dni', 'numero_cuenta'):
@@ -624,6 +642,22 @@ def _crear_excel(consulta: Consulta, lista: str | None) -> None:
                 hoja_detalle_pendiente.write_number(fila + 1, 11, valores['presentado_centavos'] / 100, dinero)
                 if valores['resultado_presentacion']:
                     hoja_detalle_pendiente.write_string(fila + 1, 12, valores['resultado_presentacion'])
+            if not consulta.contable:
+                grupos = _resumen_facturacion(db, consulta, lista)
+                total = sum(grupo['registros'] for grupo in grupos)
+                hoja_facturacion = libro.add_worksheet('Facturación')
+                hoja_facturacion.set_column(0, 0, 32)
+                hoja_facturacion.set_column(1, 3, 20)
+                porcentaje = libro.add_format({'num_format': '0.0%'})
+                hoja_facturacion.write_row(0, 0, [
+                    'Estado del comprobante AFIP', 'Registros', '% del total', 'Importe cobrado',
+                ], cabecera)
+                for fila, grupo in enumerate(grupos, start=1):
+                    cantidad = grupo['registros']
+                    hoja_facturacion.write_row(fila, 0, [grupo['estado_facturacion'], cantidad])
+                    if total:
+                        hoja_facturacion.write_number(fila, 2, cantidad / total, porcentaje)
+                    hoja_facturacion.write_number(fila, 3, grupo.get('cobrado', 0) / 100, dinero)
         estado = 'lista'
     except Exception:
         logger.exception('Falló la exportación de Revisar cobrados')

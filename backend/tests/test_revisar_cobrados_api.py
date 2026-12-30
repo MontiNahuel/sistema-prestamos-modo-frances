@@ -55,7 +55,9 @@ def fila(importe, lista='BNA / BNA - 1', *, movimiento=10, importe_aplicado=Deci
         '0000000100000000000002', 'CONSUMO', 'Plan Gold', importe_aplicado,
         '00112233', datetime(2026, 11, 4, 12, 15) if movimiento else None,
         movimiento, importe_movimiento, estado_lote, *reversiones, prestador, cuota_social,
-        *((comprobante,) if comprobante is not None else ()),
+        *((comprobante, 'Prestador de prueba', '0', 'COBRADO', 'OK', datetime(2026, 11, 4),
+           'Origen contable sin verificar' if comprobante == 'no encontrado' else 'Con comprobante vinculado')
+          if comprobante is not None else ()),
     )
 
 
@@ -184,6 +186,7 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert params['fecha_desde'] == datetime(2026, 11, 3)
         assert params['fecha_hasta'] == datetime(2026, 11, 5)
         assert params['tipo_prestamo'] == "Tipo ' especial"
+        assert params['prestador_id'] == 66
         assert "Tipo ' especial" not in sql
         assert 'mv_prestamos_mora_completa' in sql.lower()
         lotes = iter([[fila(Decimal('100.27'), comprobante='12345')] * 50 + [fila(Decimal('12.51'), 'Otra lista')], []])
@@ -192,7 +195,7 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     http = client()
     r = http.post(URL, json={
         'fecha_desde': '2026-11-03', 'fecha_hasta': '2026-11-05',
-        'periodo_haber': '202610', 'tipo_prestamo': "Tipo ' especial",
+        'periodo_haber': '202610', 'tipo_prestamo': "Tipo ' especial", 'prestador_id': 66,
     })
     assert r.status_code == 202
     ruta = f"{URL}/consultas/{r.json()['id']}"
@@ -207,19 +210,22 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
     assert resultado['filas'][0]['plan_producto'] == 'Plan Gold'
     assert resultado['filas'][0]['importe_aplicado_centavos'] == 7527
     assert resultado['filas'][0]['comprobante_afip'] == '12345'
+    assert resultado['filas'][0]['prestador'] == 'Prestador de prueba'
+    assert resultado['filas'][0]['codigo_respuesta'] == '0'
+    assert resultado['filas'][0]['fecha_respuesta'] == '2026-11-04T00:00:00'
     assert resultado['registros'] == 51
     assert resultado['cobrado'] == 502601
     assert len(resultado['listas']) == 2
     segunda_pagina = http.get(ruta, params={'pagina': 2}).json()
     assert len(segunda_pagina['filas']) == 1
     assert resultado['facturacion'] == segunda_pagina['facturacion'] == [
-        {'con_comprobante': 0, 'registros': 1, 'cobrado': 1251},
-        {'con_comprobante': 1, 'registros': 50, 'cobrado': 501350},
+        {'estado_facturacion': 'Con comprobante vinculado', 'registros': 50, 'cobrado': 501350},
+        {'estado_facturacion': 'Origen contable sin verificar', 'registros': 1, 'cobrado': 1251},
     ]
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['cobrado'] == 1251
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['filas'][0]['comprobante_afip'] == 'no encontrado'
     assert http.get(ruta, params={'lista': 'Otra lista'}).json()['facturacion'] == [
-        {'con_comprobante': 0, 'registros': 1, 'cobrado': 1251},
+        {'estado_facturacion': 'Origen contable sin verificar', 'registros': 1, 'cobrado': 1251},
     ]
     assert client(operador=8).get(ruta).status_code == 404
 
@@ -237,10 +243,14 @@ def test_consulta_parametrizada_y_centavos_exactos(monkeypatch):
         assert b'r="B2" t="inlineStr"' in detalle_excel
         assert b'Comprobante AFIP' in detalle_excel and b'>12345<' in detalle_excel
         assert b'>no encontrado<' in libro.read('xl/worksheets/sheet4.xml')
+        assert 'Facturación'.encode() in libro.read('xl/workbook.xml')
+        hojas = [libro.read(nombre) for nombre in libro.namelist() if nombre.startswith('xl/worksheets/sheet')]
+        facturacion = next(hoja for hoja in hojas if b'Estado del comprobante AFIP' in hoja)
+        assert b'>5013.5<' in facturacion and b'>12.51<' in facturacion
 
     filtro = http.post(URL, json={
         'fecha_desde': '2026-11-03', 'fecha_hasta': '2026-11-05',
-        'periodo_haber': '202610', 'tipo_prestamo': "Tipo ' especial", 'solo_reversiones': True,
+        'periodo_haber': '202610', 'tipo_prestamo': "Tipo ' especial", 'solo_reversiones': True, 'prestador_id': 66,
     })
     filtrado = esperar(http, f"{URL}/consultas/{filtro.json()['id']}").json()
     assert filtrado['registros_detalle'] == 0

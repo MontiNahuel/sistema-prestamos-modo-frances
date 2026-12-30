@@ -78,7 +78,7 @@ class RevisarCobradosTests(unittest.TestCase):
         self.db.close()
 
     def query(self, **changes):
-        params = dict(periodo_haber='202611', fecha_desde=10, fecha_hasta=11, tipo_prestamo=None, lista=None, banco_id=None)
+        params = dict(periodo_haber='202611', fecha_desde=10, fecha_hasta=11, tipo_prestamo=None, lista=None, banco_id=None, prestador_id=None)
         params.update(changes)
         sql = (ROOT / 'app/features/revisar_cobrados/consulta.sql').read_text(encoding='utf-8').replace('prestaprod.', '')
         return self.db.execute(sql, params).fetchall()
@@ -90,6 +90,7 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(len({(r['fuente_cobro'], r['id_cobro'], r['id_registro']) for r in rows}), 3)
 
     def test_facturas_vinculadas_al_cobro_contable_sin_duplicar_filas(self):
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Sin registro de facturación vinculado')
         self.db.executescript('''
             INSERT INTO sc_fe_factura_origen VALUES
                 (100,1,12345),(100,1,12345),(100,1,-1),
@@ -101,6 +102,8 @@ class RevisarCobradosTests(unittest.TestCase):
             'BNA / BNA - 8': 'no encontrado',
             'MP / BAPRO - 7': 'no encontrado',
         })
+        self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['estado_facturacion'], 'Registro de facturación sin comprobante válido')
+        self.assertEqual(self.query(lista='BNA / BNA - 8')[0]['estado_facturacion'], 'Origen contable sin verificar')
         self.db.execute('INSERT INTO sc_fe_factura_origen VALUES(101,1,12346),(101,1,12347)')
         self.assertEqual(self.query(lista='MP / BAPRO - 7')[0]['comprobante_afip'], '2 comprobantes')
         self.assertEqual(len(self.query()), 3)
@@ -130,6 +133,11 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=0)], ['BNA', 'BNA'])
         self.assertEqual([f['fuente_cobro'] for f in self.query(banco_id=1)], ['MP'])
 
+    def test_prestador_filtra_bna_y_mp_y_muestra_su_nombre(self):
+        self.assertEqual({r['prestador'] for r in self.query(prestador_id=66)}, {'Cooperativa'})
+        self.assertEqual({r['fuente_cobro'] for r in self.query(prestador_id=66)}, {'MP', 'BNA'})
+        self.assertEqual(self.query(prestador_id=67), [])
+
     def test_rechazado_no_se_vuelve_exitoso_por_otra_respuesta(self):
         self.db.execute("UPDATE cobrobnadetalle SET coderror='NO COBRADO' WHERE idcobrobna=1 AND idcobrobnareg=1")
         self.assertEqual(len(self.query()), 2)
@@ -147,6 +155,10 @@ class RevisarCobradosTests(unittest.TestCase):
         self.assertEqual(mp['cuota_social_verificada'], 0)
         self.assertEqual(bna['fecha_aplicacion'], 10.98)
         self.assertEqual(bna['fecha_movimiento'], 10.9)
+        self.assertEqual((bna['codigo_respuesta'], bna['estado_presentacion'], bna['motivo_respuesta']), ('0', 'COBRADO', 'OK'))
+        self.assertEqual((mp['codigo_respuesta'], mp['estado_presentacion']), ('ok', 'OK'))
+        self.assertEqual(bna['fecha_recepcion'], 10.7)
+        self.assertEqual(mp['fecha_recepcion'], 10.7)
         self.assertEqual(mp['fecha_aplicacion'], 11.7)
         self.assertEqual(mp['fecha_movimiento'], 11.3)
         self.assertEqual(str(mp['dni']), '11223344')
@@ -157,6 +169,11 @@ class RevisarCobradosTests(unittest.TestCase):
         ambiguo = self.query(lista='BNA / BNA - 7')[0]
         self.assertIsNone(ambiguo['fecha_aplicacion'])
         self.assertEqual(ambiguo['comprobante_afip'], '12345')
+        self.assertIsNone(ambiguo['fecha_movimiento'])
+        self.db.execute('UPDATE prestamocuentacorriente SET fechamovimiento = 10.9 WHERE idprestamoctacte = 13')
+        misma_fecha = self.query(lista='BNA / BNA - 7')[0]
+        self.assertEqual(misma_fecha['fecha_movimiento'], 10.9)
+        self.assertIsNone(misma_fecha['id_movimiento'])
         self.assertEqual(len(self.query()), 3)
 
     def test_completa_metadatos_desde_el_prestamo(self):

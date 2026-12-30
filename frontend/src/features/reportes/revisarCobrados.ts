@@ -24,11 +24,16 @@ export interface Cobrado {
   id_registro: number;
   idprestamo: number;
   comprobante_afip?: string | null;
+  estado_facturacion?: string | null;
   idcuota: number;
   periodohaber: string;
   fechageneracion: string;
   fecha_aplicacion: string | null;
   fecha_movimiento: string | null;
+  codigo_respuesta?: string | null;
+  estado_presentacion?: string | null;
+  motivo_respuesta?: string | null;
+  fecha_respuesta?: string | null;
   dni: string | null;
   numero_cuenta: string | null;
   tipo_producto: string | null;
@@ -71,7 +76,13 @@ export function reporteCobrados(filas: Cobrado[], lista = ''): Reporte {
       { key: 'fecha_movimiento', titulo: 'Fecha de movimiento', tipo: 'fecha-hora' },
       { key: 'importe_cobrado_centavos', titulo: 'Monto cobrado', tipo: 'dinero' },
       { key: 'idprestamo', titulo: 'ID préstamo', tipo: 'numero' },
+      { key: 'prestador', titulo: 'Prestador' },
       { key: 'comprobante_afip', titulo: 'Comprobante AFIP' },
+      { key: 'estado_facturacion', titulo: 'Estado de facturación' },
+      { key: 'codigo_respuesta', titulo: 'Código de respuesta' },
+      { key: 'estado_presentacion', titulo: 'Estado de presentación' },
+      { key: 'motivo_respuesta', titulo: 'Motivo informado' },
+      { key: 'fecha_respuesta', titulo: 'Recepción de respuesta', tipo: 'fecha-hora' },
       { key: 'tipo_producto', titulo: 'Tipo de producto' },
       { key: 'plan_producto', titulo: 'Plan del producto' },
       { key: 'importe_aplicado_centavos', titulo: 'Monto aplicado', tipo: 'dinero' },

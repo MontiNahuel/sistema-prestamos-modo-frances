@@ -43,4 +43,5 @@ LEFT JOIN prestaprod.tipotablaprestamo tt ON tt.idtipotablaprestamo = t.idtipota
 LEFT JOIN prestaprod.persona per ON per.idpersona = NVL(m.idpersona, po.idpersona) AND per.iddocumento_tipo = 1
 WHERE (NULLIF(TRIM(m.descripcion), '') IS NULL
        OR (:incluir_con_respuesta = 1 AND UPPER(TRIM(m.descripcion)) <> 'OK'))
+  AND (:prestador_id IS NULL OR m.idprestador = :prestador_id)
 ORDER BY e.fechageneracion, e.idpresentacionmensualenv, m.idpresentacionmensualenvreg

@@ -4,6 +4,7 @@ WITH parametros AS (
            TRUNC(CAST(:fecha_hasta AS DATE)) + 1 AS fecha_fin,
            CAST(:tipo_prestamo AS VARCHAR2(200)) AS tipo_prestamo,
            CAST(:banco_id AS NUMBER) AS banco_id,
+           CAST(:prestador_id AS NUMBER) AS prestador_id,
            CAST(:lista AS VARCHAR2(400)) AS lista
     FROM dual
 ), cuotas_bna AS (
@@ -14,7 +15,11 @@ WITH parametros AS (
            CASE WHEN MIN(TRIM(v.nomtabla)) = MAX(TRIM(v.nomtabla))
                 THEN MIN(TRIM(v.nomtabla)) END AS plan_producto,
            CASE WHEN MIN(v.documento_nro) = MAX(v.documento_nro)
-                THEN TO_CHAR(MIN(v.documento_nro)) END AS dni
+                THEN TO_CHAR(MIN(v.documento_nro)) END AS dni,
+           CASE WHEN MIN(TRIM(v.estado_presentacion)) = MAX(TRIM(v.estado_presentacion))
+                THEN MIN(TRIM(v.estado_presentacion)) END AS estado_presentacion,
+           CASE WHEN MIN(TRIM(v.motivo_mora)) = MAX(TRIM(v.motivo_mora))
+                THEN MIN(TRIM(v.motivo_mora)) END AS motivo_respuesta
     FROM prestaprod.mv_prestamos_mora_completa v
     CROSS JOIN parametros p
     WHERE (p.fecha_desde IS NULL OR v.fechageneracion >= p.fecha_desde)
@@ -44,7 +49,8 @@ WITH parametros AS (
                WHERE b.idpresentacionmensualenv = e.idpresentacionmensualenv
                  AND b.idprestador = d.idprestador AND b.idprestamo = d.idprestamo
                  AND b.idcuota = d.idcuota AND b.periodohaber = v.periodohaber AND b.estado = 0
-           ) END AS cuota_social
+           ) END AS cuota_social,
+           TRIM(d.coderror) AS codigo_respuesta, v.estado_presentacion, v.motivo_respuesta
     FROM prestaprod.bna_presentacionmensualenvio e
     JOIN prestaprod.cobrobnadetalle d ON d.idpresentacionmensualenv = e.idpresentacionmensualenv
     JOIN prestaprod.prestador ent ON ent.idprestador = d.idprestador
@@ -72,7 +78,7 @@ WITH parametros AS (
       AND (p.lista IS NULL OR 'MP / ' || NVL(c.descripcion, 'MP') || ' - ' || TO_CHAR(e.idpresentacionmensualenv) = p.lista)
 ), respuestas_mp AS (
     SELECT /*+ materialize */ e.id_lista, d.idprestador, d.idprestamo, d.idcuota,
-           d.idcobromp, d.idcobrompreg, d.importe, h.actuafec, h.idestadocobromp,
+           d.idcobromp, d.idcobrompreg, d.importe, h.actuafec, h.idestadocobromp, TRIM(d.coderror) AS codigo_respuesta,
            -- Reproduce el grupo utilizado por DameDetallePorCanal al generar el asiento.
            MAX(d.idcobrompreg) OVER (
                PARTITION BY e.id_lista, d.idcobromp, d.idprestador, d.idprestamo, d.idcuota,
@@ -121,7 +127,9 @@ WITH parametros AS (
            TRIM(t.descripcion) AS plan_producto,
            COALESCE(TRIM(CAST(per.documento_nro AS VARCHAR2(32))),
                     TRIM(CAST(titular.documento_nro AS VARCHAR2(32)))) AS dni,
-           d.id_grupo, m.importecs AS cuota_social
+           d.id_grupo, m.importecs AS cuota_social,
+           d.codigo_respuesta, TRIM(m.descripcion) AS estado_presentacion,
+           CAST(NULL AS VARCHAR2(4000)) AS motivo_respuesta
     FROM listas_mp e
     JOIN prestaprod.mp_presentacionmensual m ON m.idpresentacionmensualenv = e.id_lista
     LEFT JOIN mp_unicas d ON d.id_lista = e.id_lista AND d.id_item = m.idpresentacionmensualenvreg
@@ -173,7 +181,8 @@ WITH parametros AS (
         AND ROUND(m.importe + NVL(m.ajuste, 0), 2) = ROUND(d.importe, 2)
     WHERE m.fechamovimiento >= TRUNC(r.fechageneracion)
       AND m.fechamovimiento >= TRUNC(r.fecha_recepcion)
-      AND TRUNC(m.fechamovimiento) = TRUNC(c.fecharecepcion)
+      AND m.fechamovimiento >= TRUNC(c.fecharecepcion)
+      AND m.fechamovimiento < TRUNC(c.fecharecepcion) + 1
 ), aplicadas AS (
     SELECT /*+ materialize */ a.*
     FROM candidatas a
@@ -186,22 +195,25 @@ WITH parametros AS (
                COUNT(*) OVER (PARTITION BY fuente_cobro, id_lista, id_cobro, id_grupo) AS origenes,
                COUNT(*) OVER (PARTITION BY id_cobro_contable, id_registro_contable) AS grupos_cobro
         FROM (
-            SELECT DISTINCT fuente_cobro, id_lista, id_cobro, id_grupo, id_cobro_contable, id_registro_contable
+            SELECT fuente_cobro, id_lista, id_cobro, id_grupo, id_cobro_contable, id_registro_contable,
+                   CASE WHEN MIN(fechamovimiento) = MAX(fechamovimiento)
+                        THEN MIN(fechamovimiento) END AS fecha_movimiento_verificada
             FROM candidatas
+            GROUP BY fuente_cobro, id_lista, id_cobro, id_grupo, id_cobro_contable, id_registro_contable
         ) claves
     ) pares
     WHERE pares.origenes = 1 AND pares.grupos_cobro = 1
 ), facturas AS (
     -- Resolver una vez por detalle contable, incluso si varias respuestas comparten asiento.
     SELECT /*+ materialize */ fo.idcobro, fo.idcobroreg,
-           CASE COUNT(DISTINCT fo.comprobante_afip)
-               WHEN 1 THEN TO_CHAR(MIN(fo.comprobante_afip))
-               ELSE TO_CHAR(COUNT(DISTINCT fo.comprobante_afip)) || ' comprobantes'
+           CASE COUNT(DISTINCT CASE WHEN fo.comprobante_afip <> -1 THEN fo.comprobante_afip END)
+               WHEN 0 THEN NULL
+               WHEN 1 THEN TO_CHAR(MIN(CASE WHEN fo.comprobante_afip <> -1 THEN fo.comprobante_afip END))
+               ELSE TO_CHAR(COUNT(DISTINCT CASE WHEN fo.comprobante_afip <> -1 THEN fo.comprobante_afip END)) || ' comprobantes'
            END AS comprobante_afip
     FROM origen_factura claves
     JOIN prestaprod.sc_fe_factura_origen fo
       ON fo.idcobro = claves.id_cobro_contable AND fo.idcobroreg = claves.id_registro_contable
-    WHERE fo.comprobante_afip <> -1
     GROUP BY fo.idcobro, fo.idcobroreg
 ), impagos_mes AS (
     -- El impago guarda su propio cobro, no el identificador del pago original.
@@ -252,7 +264,7 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
        CASE WHEN a.cantidad = 1 THEN a.importe_aplicado
             WHEN a.importe_aplicado = a.importe_grupo THEN r.importe_respuesta
        END AS importe_aplicado,
-       r.dni, a.fechamovimiento AS fecha_movimiento,
+       r.dni, COALESCE(a.fechamovimiento, o.fecha_movimiento_verificada) AS fecha_movimiento,
        a.idprestamoctacte AS id_movimiento, a.importe_aplicado AS importe_movimiento,
        r.estado_lote, CASE WHEN a.idprestamoctacte IS NOT NULL THEN NVL(rv.reversiones_mes, 0) END AS reversiones_mes,
        rv.primera_reversion_mes, rv.ultima_reversion_mes, rv.importe_revertido_mes,
@@ -263,7 +275,13 @@ SELECT r.fuente_cobro, r.banco, r.fuente_cobro || ' / ' || r.banco || ' - ' || T
             CASE WHEN a.importe_detalle < a.importe_grupo THEN NVL(r.cuota_social, 0)
                  WHEN a.importe_detalle = a.importe_grupo AND a.cuota_social_grupo = 0 THEN 0 END
        END AS cuota_social_verificada,
-       NVL(f.comprobante_afip, 'no encontrado') AS comprobante_afip
+       NVL(f.comprobante_afip, 'no encontrado') AS comprobante_afip,
+       NVL(TRIM(ent.descripcion), TO_CHAR(r.idprestador)) AS prestador,
+       r.codigo_respuesta, r.estado_presentacion, r.motivo_respuesta, r.fecha_recepcion,
+       CASE WHEN f.comprobante_afip IS NOT NULL THEN 'Con comprobante vinculado'
+            WHEN o.id_cobro_contable IS NULL THEN 'Origen contable sin verificar'
+            WHEN f.idcobro IS NULL THEN 'Sin registro de facturación vinculado'
+            ELSE 'Registro de facturación sin comprobante válido' END AS estado_facturacion
 FROM reporte r
 LEFT JOIN aplicadas a ON a.fuente_cobro = r.fuente_cobro AND a.id_lista = r.id_lista
     AND a.id_cobro = r.id_cobro AND a.id_grupo = r.id_grupo
@@ -271,6 +289,8 @@ LEFT JOIN origen_factura o ON o.fuente_cobro = r.fuente_cobro AND o.id_lista = r
     AND o.id_cobro = r.id_cobro AND o.id_grupo = r.id_grupo
 LEFT JOIN facturas f ON f.idcobro = o.id_cobro_contable AND f.idcobroreg = o.id_registro_contable
 LEFT JOIN reversiones_por_pago rv ON rv.id_pago = a.idprestamoctacte
+LEFT JOIN prestaprod.prestador ent ON ent.idprestador = r.idprestador
 CROSS JOIN parametros p
-WHERE p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista
+WHERE (p.lista IS NULL OR r.fuente_cobro || ' / ' || r.banco || ' - ' || TO_CHAR(r.id_lista) = p.lista)
+  AND (p.prestador_id IS NULL OR r.idprestador = p.prestador_id)
 ORDER BY r.banco, r.id_lista, r.fechageneracion, r.id_cobro, r.id_registro

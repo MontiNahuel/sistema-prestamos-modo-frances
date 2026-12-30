@@ -122,13 +122,14 @@ def consultar(req: FiltrosCobrados, perfil: UserProfileResponse = Depends(obtene
         'periodo_haber': req.periodo_haber,
         'tipo_prestamo': req.tipo_prestamo or None,
         'banco_id': req.banco_id,
+        'prestador_id': req.prestador_id,
     }
     filtros = req.model_dump(mode='json')
     if req.liquidacion or req.movimiento_desde or req.movimiento_hasta:
         parametros.update(
             movimiento_desde=datetime.combine(req.movimiento_desde, datetime.min.time()) if req.movimiento_desde else None,
             movimiento_hasta=datetime.combine(req.movimiento_hasta, datetime.min.time()) if req.movimiento_hasta else None,
-            prestador_id=req.prestador_id, tipo_cobro_id=req.tipo_cobro_id, estado_cuota=req.estado_cuota,
+            tipo_cobro_id=req.tipo_cobro_id, estado_cuota=req.estado_cuota,
         )
         filtros.update(liquidacion=True, incluir_cuota_social=True, solo_reversiones=False)
         sql = SQL_APLICADOS
